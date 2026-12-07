@@ -106,6 +106,8 @@ imozuru/
 - オプション `--research` / `--economy` / `--quality` / `--no-merge` / `--fresh` / `--handoff <ファイル名>`、「auto-flow 再開」で中断地点から再開
 - 成果物は `.auto-flow/<実行ID>/` に保存
 
+※ [claude-auto-flow](https://github.com/rapyutapazoo-design/claude-auto-flow) にも同じ内容を置いています。`auto-flow/` を更新したら、`SKILL.md` と `hooks/` をそちらへも反映してください。
+
 **起動トリガー:** 「オートフロー」「auto-flow」「自律実行して」「自動で最後まで進めて」「全自動で進めて」、`/auto-flow <課題>`
 
 ※ auto-flow への言及・質問・検討依頼・改善依頼では起動しません。
