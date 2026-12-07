@@ -209,6 +209,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s auto-flow/hooks/tests 
 
 小規模な課題では [2][3] を省略します。全ゲートに合格したときだけ main へ自動マージし、不合格なら PR止めになります。
 
+## ライセンス
+
+[Apache License 2.0](./LICENSE) です。利用・改変・再配布・有償利用ができます。再配布や公開をする場合は、`LICENSE` を添付し、[`NOTICE`](./NOTICE) の表示（名義とリポジトリURL）を残してください。
+
+`imozuru/` は [MaryCache/imozuru](https://github.com/MaryCache/imozuru) を元にしており、[MIT License](./imozuru/LICENSE) のままです。
+
+
 ---
 
 *Created by rapyutapazoo-design.*
