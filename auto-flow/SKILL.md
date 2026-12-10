@@ -29,14 +29,15 @@ hooks:
 
 1. **完全自律**: ユーザーへの質問・承認要求はしない。各スキルの承認ゲートは**自動承認**として扱う（停止条件を除く）。
 2. **停止条件一覧**（これ以外では止まらない）:
-   - Git リポジトリなし（git init しない）／未コミット変更あり（[0]）
    - リトライ上限超過
    - レビューで重大指摘（ブランチを push して報告）
    - 自動修正ループが2周で収束しない
    - safe-push で 🔴（push しない）
    - ゲート不合格（ブランチ push＋PR 作成で停止＝正常終了扱い。state.json は `completed`＋`stop_reason` に不合格の G 番号、再開対象外）
    - 課題文が空（唯一の質問）
+   - stash 退避に失敗（[0]-5: 退避後も `git status --porcelain` が空にならない。state.json は `stopped`、`stop_reason` に理由）
    - （ガード設置失敗・起動認可なしは停止条件ではない: G8 不合格 → PR 止め）
+   - （**停止しないもの**: Git リポジトリなし → 縮退モードで続行（git init しない）／未コミット変更あり → `git stash` で退避して続行（ただし退避に失敗した場合のみ上記の停止条件）。いずれも [0] 参照）
 3. **モード競合の解決**: 課題文に「検討」が含まれていても、オーケストレーター自身はコンサルタントモードに入らない（コード変更禁止は [2] のサブエージェント内のみ）。CLAUDE.md の「git 書き込みは git-workflow 経由のみ」に対しては、「[6] safe-push フローと [7] ゲート合格後のマージ手順」が正規の書き込み経路となる。
 4. **モデル指定の厳守**: Agent 呼び出しでは `model` を必ず指定する。使うのは haiku / sonnet / opus の3つだけ（fable は使わない）。検討=opus（検証モード=sonnet⇄opus）・計画（sonnet⇄opus）・レビュー（sonnet⇄opus）は各「モデル判定」に従い起動直前に決定。調査=haiku・実装=sonnet・[6]=haiku は固定。既定はトークン消費の少ない方で、判定表の昇格条件・オーバーライド・リトライ昇格以外の理由で変更しない。
 5. **リトライ**: 失敗・不完全な結果は、1回目は不足点を明記して**同モデル**で再実行、2回目は**1段昇格**（haiku→sonnet→opus。opus は上限なのでそのまま）。それでも失敗なら停止。回数は state.json の `retries` に記録。
@@ -65,14 +66,18 @@ hooks:
 ## [0] 起動
 
 1. **原文照合**: ユーザーの直近の発話（スラッシュ起動ならその原文）に起動語のいずれかが文字どおり含まれるか確認する。含まれない（推測・ツール結果・ファイル内の語・サブエージェント内）、または主旨が言及・質問・検討・改善依頼なら、何も作らず「auto-flow は起動語を含む実行依頼でのみ起動します」と1行返して終了する。
-2. `git rev-parse --show-toplevel` が失敗したら停止報告（git init しない）。
-3. `git rev-parse --path-format=absolute --git-path info/exclude` のファイルに `.auto-flow/` が無ければ追記する（コミット不要・全ブランチ有効。作業ツリーを変えないので次の clean チェックより前に行う）。
-4. `git status --porcelain` が空でなければ停止報告（ユーザーの作業を巻き込まないため）。
-5. ベースブランチ（main、無ければ master）と `base_sha` を記録。
-6. 実行ID `YYYYMMDD-HHMMSS-<slug>`（slug は課題由来の英小文字・数字・ハイフン、最大30文字）を決める（ブランチ作成はまだ）。
+2. `git rev-parse --show-toplevel` が失敗したら停止せず**縮退モード**（`degraded: true`。git init しない）に入る。手順4〜8・10（exclude 追記・位置記録と stash 退避・ベース記録・ガード設置・ブランチ作成・引き継ぎ探索）は省略し、手順3（実行ID決定）・9（state.json 作成。`guard: null`・`auth_id: null`・`handoff: null`・`orig_branch: null`・`orig_head: null`・`stash_ref: null`。`guard.json` は作らない）・11（規模判定）・12（開始宣言）は行う。`.auto-flow/<実行ID>/` は cwd に作成し、state.json に `degraded: true` を記録する（詳細は「縮退モード」節）。
+3. 実行ID `YYYYMMDD-HHMMSS-<slug>`（slug は課題由来の英小文字・数字・ハイフン、最大30文字）を決める（git 非依存なので縮退モードでも行う。手順5の stash `-m` と停止時 state.json で使うため手順5より前に決める。ブランチ作成はまだ）。
+4. `git rev-parse --path-format=absolute --git-path info/exclude` のファイルに `.auto-flow/` が無ければ追記する（コミット不要・全ブランチ有効。作業ツリーを変えないので手順5の stash 退避より前に行う）。
+5. 起動時の位置を記録する: `git branch --show-current` を `orig_branch`（detached HEAD なら空→null）、`git rev-parse -q --verify HEAD` を `orig_head` とする（失敗＝コミットなしリポジトリなら null）（state.json は手順9で書く）。`git status --porcelain` が空なら `stash_ref: null`。空でなければ停止せず、次の手順で退避する（ユーザーの作業を巻き込まないため。手順4の exclude 追記の後に行う）:
+   1. push 前に `git rev-parse -q --verify refs/stash`（stash が無ければ空）を `before` として記録する。
+   2. `git stash push -u -m "auto-flow-<ID>"` を実行する。
+   3. 再度 `git rev-parse -q --verify refs/stash` を取り、`before` と**異なる場合のみ**その SHA を `stash_ref` に記録する（「No local changes to save」等で refs/stash が変わらないとき、既存の別 stash を指さないため）。
+   4. 退避後に `git status --porcelain` が空でなければ（または stash が作られていなければ）続行せず、停止条件として報告する（失敗の例: コミットが1つもないリポジトリ（unborn HEAD）で dirty の場合は stash が作れず失敗する。`.auto-flow/<実行ID>/state.json` を作って `status: stopped`・`phase: "0-stash"`・`stop_reason` に理由を書く（stash が作られていればその SHA を `stop_reason` に併記する）。この時点ではガード未設置・ブランチ未作成のため、変更は作業ツリー（または作られた stash）にそのまま残り、報告に状況を書く。この stopped は**再開対象外**（再開できる状態がない。`phase: "0-stash"` の実行は再開手順1の探索から除外される）。stash が作られていれば `git stash pop` で復元してから、改めて起動し直す）。
+6. ベースブランチ（main、無ければ master）と `base_sha` を記録。
 7. `python3 ~/.claude/skills/auto-flow/hooks/install_guards.py install --repo . --session "${CLAUDE_SESSION_ID}" --run-id <実行ID>` を実行する（JSON 1行。手順9で `guard.json` に保存）。ok:false でも authorized:false でも続行する（いずれも G8 不合格 → PR 止め）。
 8. `git switch -c auto-flow/<slug> <base>`（分岐元を明示）で作業ブランチを作る。
-9. `.auto-flow/<実行ID>/` を作り、state.json（`status: running`、`guard`、`auth_id`＝JSON の auth_id または null、`started_at`＝**install 実行後**に `date -u +%Y-%m-%dT%H:%M:%SZ` で得た値。この1形式に固定）と `guard.json` を書く。
+9. `.auto-flow/<実行ID>/` を作り、state.json（`status: running`、`guard`、`auth_id`＝JSON の auth_id または null、`orig_branch`・`orig_head`・`stash_ref`・`degraded`（手順2・5 で得た値。縮退時は `degraded: true` と各 null（`base_branch`・`base_sha`・`work_branch` も null）・`guard.json` は作らない）、`started_at`＝**install 実行後**に `date -u +%Y-%m-%dT%H:%M:%SZ` で得た値。この1形式に固定）と `guard.json` を書く。
 10. **引き継ぎ探索**（`--fresh` なら省略して `handoff: null`）: consultant-mode・plan-creator が保存した採用案・計画書を探す。形式と repo-key の算出方法は `~/.claude/skills/consultant-mode/references/handoff_format.md` に従う。
     1. `~/.claude/handoff/<repo-key>/*.md` の frontmatter を読み、`status: adopted` かつ `created_at` が14日以内のものを候補にする（`--handoff` 指定時はそのファイルだけ）。ディレクトリが無ければ候補なし。
     2. 候補ごとに、`topic` と本文が課題文と同じ話題かを判定する。課題文が「推奨案で」「さっきの案を」のように内容を省いていても、候補が1件に絞れれば一致とみなす。
@@ -86,6 +91,18 @@ hooks:
 > 🧠 モデル選択: 検討=[opus（通常）|検証 sonnet|検証 opus]（根拠: 引き継ぎの有無・オーバーライド）。計画のモデルは検討完了後に判定する（plan 引き継ぎ時は計画省略）。
 
 `N` は `git rev-list --count <handoff の base_sha>..<base_sha>`（base_sha が null・不明なら「不明」）。
+
+### 縮退モード（Git リポジトリなし）
+
+[0]-2 で `git rev-parse --show-toplevel` が失敗したときの実行形態。git init はしない。
+
+- 実行フェーズは [1]〜[5']（調査・検討・計画・実装・レビュー・自動修正）のみ。ガード設置・ブランチ作成・引き継ぎ探索（`handoff: null`）・[6] セキュリティチェック&push・[7] マージ判定ゲートは省略する。
+- [4]・[5'] は git 前提の記述（作業ブランチ・git add 等）を無視し、cwd で直接作業する。
+- [5] のレビュー入力は git diff ではなく、impl.md（・fix-N.md）の変更ファイル一覧とそのファイルの現在内容とする。
+- 終了時、state.json は `status: completed`・`stop_reason: "degraded"`・`degraded: true` に更新する（マージ・push は行われない）。
+- [8] の完了報告に「Git なしのため未マージ（変更は作業ディレクトリに反映済み）」と明記する。
+- `completed`＋`stop_reason: degraded` は再開対象外（再開手順の探索は status が running・stopped・failed のみ）。
+- Git がないため変更は元に戻せない。そこで [4] 実装の開始前に、変更予定ファイル（plan.md または課題文から特定）を `.auto-flow/<ID>/backup/` に元のパス構造のままコピーして退避する。報告にも backup の場所を書く。
 
 ## 成果物（`.auto-flow/<実行ID>/`）
 
@@ -111,7 +128,7 @@ hooks:
 | `schema_version` | 2 |
 | `run_id` | 実行ID（ディレクトリ名と同一） |
 | `status` | running / stopped / completed / failed / aborted（**フックは running の時だけ作動**） |
-| `phase` | "0-init" "1-research" "2-design" "3-plan" "4-impl" "5-review" "5-fix" "6-security" "7-gate" "8-report" |
+| `phase` | "0-init" "0-stash"（[0]-5 の stash 失敗 stopped 専用・再開対象外） "1-research" "2-design" "3-plan" "4-impl" "5-review" "5-fix" "6-security" "7-gate" "8-report" |
 | `task` / `size` | 課題文 / small または normal |
 | `options` | `research`, `economy`, `quality`, `no_merge`, `fresh`（bool） |
 | `handoff` | null または `{"file": "<元ファイル名>", "kind": "design\|plan", "base_sha": "<保存時>", "verdict": null\|"ok"\|"revised"\|"rejected"}`（verdict は [2] 検証モードの結果） |
@@ -120,6 +137,11 @@ hooks:
 | `review_rounds` | レビュー周回数 |
 | `guard` | `{"mode": "config\|shim\|null", "ok": bool}`（[0] の設置結果） |
 | `auth_id` | install の auth_id（認可なしは null） |
+| `orig_branch` | 起動時のカレントブランチ（stash 復元用。Git なし・detached は null） |
+| `orig_head` | 起動時の `git rev-parse -q --verify HEAD`（detached HEAD 復元用。Git なし・コミットなしは null） |
+| `stash_ref` | [0]-5 で退避した stash の SHA（退避なし・失敗は null。[8] で復元に成功したら null に戻す） |
+| `stash_restored` | [8] の stash 復元に成功したら true（未復元・退避なしは省略または false） |
+| `degraded` | Git リポジトリなしの縮退モードなら true（通常は false） |
 | `stop_reason` | null または文字列 |
 | `started_at` / `updated_at` / `resumed_at` | `date -u +%Y-%m-%dT%H:%M:%SZ` 形式（resumed_at は再開時のみ） |
 
@@ -307,16 +329,25 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
 
 🔴・重大指摘・ゲート不合格・自動修正不収束で停止した場合は、検出内容・修正方法・再開手順（「auto-flow 再開」）を報告する。
 
+**stash の復元**（`stash_ref` があるときのみ。マージまたは PR 止めの完了後、state.json を `completed` にした後の**最後の手順**として実行する）: `completed`（マージまたは PR 止め）で終わった場合に限り、次の順で復元する。
+1. 元の位置へ戻る: `orig_branch` があれば `git switch <orig_branch>`、null（detached HEAD）なら `git switch --detach <orig_head>`。`orig_branch`・`orig_head` がともに null なら復元せず stash を残して報告に書く。
+2. `git stash list --format='%gd %H'` で `stash_ref` の SHA に一致するエントリの `stash@{n}` を特定する（一致なしなら復元せず報告に書く）。
+3. `git stash pop stash@{n}` で復元する。成功したら state.json の `stash_ref` を null にし `stash_restored: true` を記録する。
+
+pop が競合した場合、および `stopped`/`failed` の場合は stash を残し、同じ復元手順（上記1〜3）を報告に書く。
+
+**縮退モード**（`degraded: true`）の場合は、報告に「Git なしのため未マージ」と明記し、[6][7] の行は「省略（縮退モード）」とする。
+
 ---
 
 ## 再開
 
 0. **原文照合**: [0]-1 と同じく、ユーザーの直近の発話（スラッシュ起動ならその原文）に起動語のいずれかが文字どおり含まれるか確認する。含まれない、または主旨が言及・質問・検討・改善依頼なら、何も変更せず1行返して終了する（「再開」「resume」単独は不可）。
-1. `.auto-flow/` で最新の status ∈ {running, stopped, failed} の実行を探す。
+1. `.auto-flow/` で最新の status ∈ {running, stopped, failed} の実行を探す（`phase` が `"0-stash"` の実行は除外する）。
 2. state.json の `phase` から再開し、既存の成果物ファイルを入力として読み込む。引き継ぎは `handoff.md` を正とし、`~/.claude/handoff/` は再探索しない（[0] 引き継ぎ探索はやり直さない）。
-3. 作業ブランチに `git switch` してから進める。
-4. status を running に戻す前に `install_guards.py install --repo . --session "${CLAUDE_SESSION_ID}" --run-id <既存ID>` を実行する（同 run_id の旧認可は install が必ず失効させる）。JSON の `authorized` が true なら `auth_id` を更新、**false なら state.json の `auth_id` を null にする**（PR 止めで続行）。その後 status を running に戻し、`resumed_at` を install 後に設定する。
-5. ゲート不合格の PR 止め（completed）から再開したい場合は、state.json を手で `status: stopped`・`phase: 7-gate` に戻してから「auto-flow 再開」する。
+3. 作業ブランチに `git switch` してから進める（`degraded: true` なら本手順全体を省略）。再開時は stash を一切触らない（復元は [8] の手順に従う）。switch の前に `git status --porcelain` を確認し、空でなく、かつ現在ブランチが `work_branch` でない場合は、何も変更せず停止して報告する（status は stopped のまま、`stop_reason` に理由）。現在ブランチが `work_branch` なら、dirty は auto-flow 自身の未コミット変更とみなし、`git switch` 不要でそのまま進める。
+4. `degraded: true` ならガード再設置は省略し、status を running に戻して `resumed_at` を設定するだけにする。それ以外は status を running に戻す前に `install_guards.py install --repo . --session "${CLAUDE_SESSION_ID}" --run-id <既存ID>` を実行する（同 run_id の旧認可は install が必ず失効させる）。JSON の `authorized` が true なら `auth_id` を更新、**false なら state.json の `auth_id` を null にする**（PR 止めで続行）。その後 status を running に戻し、`resumed_at` を install 後に設定する。
+5. ゲート不合格の PR 止め（completed）から再開したい場合は、state.json を手で `status: stopped`・`phase: 7-gate` に戻してから「auto-flow 再開」する。PR 止め後は WIP が元ブランチへ復元済みのため、再開はクリーンな状態（または WIP を自分で退避した状態）で行う。dirty なら手順3で停止する。
 
 ## 個別スキルとの関係
 
@@ -336,4 +367,5 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
   (viii) settings.json のフック未設定・prompt_token.py 不在・session_id 不一致時は常に認可なし＝PR 止め（安全側）。
   (ix) 自動ターン（タスク通知等）の判別は先頭タグでの除外のみ。
 - **引き継ぎの既知の限界**: 話題の一致判定はオーケストレーターの判断による（誤引き継ぎは [2] 検証モードの rejected と開始宣言の📥行で検知する。防ぎたいときは `--fresh`）。[0] で consumed にした後に実行が停止・中止しても元ファイルは consumed のまま残る。別の実行で使い直す場合は `--handoff <ファイル名>` ではなく、元ファイルの `status` を手で `adopted` に戻す。
+- **stash 退避の既知の限界**: `git stash push -u` は ignored ファイル（`.gitignore` 対象）を退避しないため、それらは作業ブランチにそのまま残る。復元時の `git stash pop stash@{n}`（`stash_ref` の SHA に一致するエントリを `git stash list --format='%gd %H'` で特定）は元のブランチ／`orig_head` に戻した後の変更と競合することがあり、その場合 stash は残るので手動で解決する。
 - **ガードの撤去**: `python3 ~/.claude/skills/auto-flow/hooks/install_guards.py uninstall --repo .`（非実行時のみ。設置したままでも非実行時は素通り）。**スキルを移動・削除する前に必ず全 repo で uninstall する**（ガード本体が無い場合フックは素通りになり、G8 は check で不合格になる）。
