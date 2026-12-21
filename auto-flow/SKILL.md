@@ -146,7 +146,7 @@ hooks:
 | `stash_restored` | [8] の stash 復元に成功したら true（未復元・退避なしは省略または false） |
 | `degraded` | Git リポジトリなしの縮退モードなら true（通常は false） |
 | `plan_sha256` | [3] 完了時（plan 引き継ぎ時は plan.md 保存・自動補完の完了時）にオーケストレーターが `shasum -a 256 plan.md` で記録した plan.md の SHA-256（small ルートは null。G6 が改ざん検知に使う） |
-| `reviewed_head` | [5] レビューと [6] safe-push を通した作業ブランチ HEAD（[6] 完了後にオーケストレーターが `git rev-parse <work_branch>` で記録。G7 のベース取り込み後は取り込みコミットに更新。G3/G4 と再開の照合に使う。未記録・縮退モードは null） |
+| `reviewed_head` | [5] レビューと [6] safe-push を通した作業ブランチ HEAD（[6] 完了後にオーケストレーターが `git rev-parse <work_branch>` で記録。G7 のベース取り込み後は取り込みコミットに更新。G3/G4 と再開の照合に使う。[5] 開始時に null にリセット。未記録・縮退モードは null） |
 | `stop_reason` | null または文字列。`"stale (TTL 24h)"`・`"user abort"` は固定値 |
 | `preflight` | [0]-6a の結果 `{"test_cmd", "warnings"}`（任意） |
 | `started_at` / `updated_at` / `resumed_at` | `date -u +%Y-%m-%dT%H:%M:%SZ` 形式（resumed_at は再開時のみ） |
@@ -256,6 +256,7 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
 
 ### [5] レビュー — 新規コンテキストのサブエージェント
 
+- [5] に入る時点で、オーケストレーターが state.json の `reviewed_head` を null にリセットする。
 - 入力は plan.md（small は課題文）と `git diff <base_sha>`。diff 取得前に `git add -N .`（intent-to-add で未追跡の新規ファイルも差分に含める）。実装時の会話は渡さない。
 - モデル: `sonnet`。計画が opus に昇格していた場合、差分が 300 行超・10 ファイル超、または `--quality`/最高品質で の指定があれば `opus`。
 - **重要度基準**（判定に迷うものは重大扱い）:
@@ -291,7 +292,7 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
 出力（security.md に保存される）: チェック結果（🔴/🟡/🟢）、コミットハッシュ、push 結果。
 ```
 
-[6] 完了後（🔴で push せず終了した場合を除く）、新しいコミットの有無によらずオーケストレーターが `git rev-parse <work_branch>` を state.json `reviewed_head` に記録する（🟡の不合格は G4 が担う）。再開手順4aから戻った [6] では、safe-push に `git diff <base_sha>...HEAD` のコミット済み変更ファイルも検査対象にさせる（新しいコミットが無くても秘密検知を通すため）。
+[6] 完了後（🔴で push せず終了した場合と、[5] の分岐「重大あり → [6] を経て push して停止」で実行する [6] の場合を除く。後者は記録せず、[5] 開始時のリセットにより null のまま）、新しいコミットの有無によらずオーケストレーターが `git rev-parse <work_branch>` を state.json `reviewed_head` に記録する（🟡の不合格は G4 が担う）。再開手順4aから戻った [6] では、safe-push に `git diff <base_sha>...HEAD` のコミット済み変更ファイルも検査対象にさせる（新しいコミットが無くても秘密検知を通すため）。
 
 ### [7] マージ判定ゲート — オーケストレーター自身が実行（サブエージェントにしない）
 
@@ -299,14 +300,14 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
 |---|---|
 | **G1** | 抑止指示なし（`options.no_merge` が false） |
 | **G2** | impl.md 記載のテスト・ビルドコマンドを**自分で Bash 実行**し終了コード 0。出力を test.log に保存。自己申告は不可。テスト・ビルドが存在しなければ不合格（PR 止め）。impl.md 記載のコマンドを正とし、impl.md に無い場合のみ plan.md「ゲート予測」→ `preflight.test_cmd` の順で使う |
-| **G3** | レビュー重大 0 件、軽微はすべて解消済み。かつ判定時の作業ブランチ HEAD が state.json `reviewed_head` と一致し、作業ツリーがクリーン（`.auto-flow` を除き `git status --porcelain` が空。G2 実行前に判定し、テスト・ビルドの生成物で誤判定しない）。不一致・null・dirty は不合格（レビュー・safe-push を経ていない変更を通さない） |
+| **G3** | レビュー重大 0 件、軽微はすべて解消済み。かつ判定時の作業ブランチ HEAD が state.json `reviewed_head` と一致し、作業ツリーがクリーン（`.auto-flow` を除き `git status --porcelain` が空）。クリーン判定は G6 の直後・G7 より前（G2 をまだ実行していない時点）に行って結果を記録し、HEAD の照合は G7 の後に行う。不一致・null・dirty は不合格（レビュー・safe-push を経ていない変更を通さない） |
 | **G4** | safe-push が 🟢 のみ（🟡 は不合格）。G3 と同じく HEAD＝`reviewed_head` が前提 |
 | **G5** | 重要パスに触れていない（下記パターンと変更ファイルを `git diff --no-renames --name-only <base_sha>...HEAD` で照合。G5/G6 は G7 のベース取り込みより前に評価する。取り込み後の HEAD ではベース側の変更が混ざるため） |
 | **G6** | 変更ファイル 15 以内かつ削除は plan.md「ゲート予測」の「削除予定」に明記されたもののみ。`shasum -a 256 plan.md` が state.json `plan_sha256` と一致する場合のみ「削除予定」を有効とし（不一致・未記録は削除予定なし扱い＝削除があれば不合格）、`git diff --no-renames --name-status <base_sha>...HEAD` の D 行を削除予定一覧と完全照合し、evidence に実削除一覧を書く。予定外の削除、および実装前の plan.md が無い small ルートでの削除は不合格。G5 と同じく G7 のベース取り込みより前に評価する |
-| **G7** | `git fetch` 後、ベースが `base_sha` から進んでいない。進んでいる場合（比較対象は `origin/<base>`、リモートなしならローカル base）は `git merge-tree --write-tree <base> <work>` でコンフリクトなしを確認し、作業ブランチにベースをマージして G2 を再実行し、G2 再実行が合格した場合のみそのマージコミットを `reviewed_head` に記録する（オーケストレーター自身がコンフリクトなしで作ったベース取り込みのみ。他のコミットは含めない）。G3/G4 は G7 の後に、更新後の HEAD で評価する。コンフリクトありは不合格。ベースを取り込んで G2 再実行が合格した場合のみ、リモートありなら gate.json 書き込み前に `git push origin <work>` で作業ブランチを最新化する（不合格なら push しない） |
+| **G7** | `git fetch` 後、ベースが `base_sha` から進んでいない。進んでいる場合（比較対象は `origin/<base>`、リモートなしならローカル base）は `git merge-tree --write-tree <base> <work>` でコンフリクトなしを確認し、作業ブランチにベースをマージして G2 を再実行し、G2 再実行が合格した場合のみそのマージコミットを `reviewed_head` に記録する（オーケストレーター自身がコンフリクトなしで作ったベース取り込みのみ。他のコミットは含めない）。G3 の HEAD 照合と G4 は G7 の後に、更新後の HEAD で評価する（G3 のクリーン判定は G7 の前に済ませる）。コンフリクトありは不合格。ベースを取り込んで G2 再実行が合格した場合のみ、リモートありなら gate.json 書き込み前に `git push origin <work>` で作業ブランチを最新化する（不合格なら push しない） |
 | **G8** | `install_guards.py check --repo . --run-id <ID>` が `ok:true`（設置確認＋プローブ拒否）かつ `authorized:true`（state.auth_id の認可レコードが存在し run_id・時刻が整合）。結果を guard.json に追記し、evidence にモードと auth_id を書く。認可なしは不合格（PR 止め）。Git フックも同条件で main 更新を拒否する |
 
-**評価順**: G1 → G5 → G6 → G7（ベース取り込み時は G2 再実行を含む）→ G3 → G4 → G2 → G8。G3 のクリーン判定は G2（G7 内の再実行を含む）の実行前の状態で行い、テスト・ビルドの生成物を判定に含めない。
+**評価順**: G1 → G5 → G6 → G3（クリーン判定のみ）→ G7（ベース取り込み時は G2 再実行を含む）→ G3（HEAD 照合）→ G4 → G2 → G8。クリーン判定は G2 をまだ実行していない時点で行うため、テスト・ビルドの生成物は判定に含まれない。
 
 **G5 の重要パス例**: `**/migrations/**` `db/migrate/**` `**/*.sql` ／ `**/auth/**` `**/*auth*.*` `**/security/**` ／ `.github/workflows/**` `.gitlab-ci.yml` `.circleci/**` `Jenkinsfile` ／ `**/*.tf` `k8s/**` `helm/**` `Dockerfile*` `docker-compose*.yml` ／ 依存マニフェスト（`package.json` `pyproject.toml` `requirements*.txt` `go.mod` `Gemfile` `Cargo.toml`）のメジャーバージョン変更。
 
