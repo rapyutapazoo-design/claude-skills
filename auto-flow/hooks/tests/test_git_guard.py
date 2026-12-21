@@ -1,12 +1,25 @@
 """層1（Git フック）を実 git で検証する。判定は main と bare リモートの実際の値で行う。"""
+import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _util import ConfigModeMixin, ShimModeMixin, Fixture, WORK  # noqa: E402
 
 TAG = "[auto-flow guard]"
+
+
+def _ago(hours):
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+
+
+# TTL テスト用の代表ケース（ローカル／リモート各1）
+TTL_CASES = [
+    ("git update-ref refs/heads/main $(git rev-parse %s)" % WORK, "local"),
+    ("git push origin +%s:main" % WORK, "remote"),
+]
 
 # (コマンド, 'local'|'remote')。拒否時は main と remote main の両方が不変であること。
 DENY_CASES = [
@@ -110,6 +123,62 @@ class GuardTests(_Base):
         rc, _, err = fx.sh("git push -q origin main")
         self.assertEqual(rc, 0, err)
         self.assertEqual(fx.remote_rev(), fx.rev("main"))
+
+    def _main_moved(self, kind):
+        fx = self.fx
+        return (fx.rev("main") if kind == "local" else fx.remote_rev()) != fx.m0
+
+    def test_stale_running_passes_through(self):
+        fx = self.fx
+        for cmd, kind in TTL_CASES:
+            with self.subTest(cmd=cmd):
+                fx.reset_main()
+                fx.write_state("running", started_at=_ago(25))
+                fx.clear_gate()
+                rc, _, err = fx.sh(cmd)
+                self.assertEqual(rc, 0, err)
+                self.assertTrue(self._main_moved(kind))
+
+    def test_fresh_running_still_denied(self):
+        fx = self.fx
+        variants = [dict(started_at=_ago(23)),
+                    dict(started_at=_ago(25), updated_at=_ago(1))]
+        for over in variants:
+            for cmd, kind in TTL_CASES:
+                with self.subTest(cmd=cmd, over=sorted(over)):
+                    fx.reset_main()
+                    fx.write_state("running", **over)
+                    fx.clear_gate()
+                    rc, _, err = fx.sh(cmd)
+                    self.assertNotEqual(rc, 0)
+                    self.assertFalse(self._main_moved(kind))
+                    self.assertIn(TAG, err)
+
+    def test_unparsable_times_fail_closed(self):
+        fx = self.fx
+        raw_no_start = json.dumps({"schema_version": 2, "run_id": "x", "status": "running",
+                                   "base_branch": "main", "work_branch": WORK})
+        for name in ("bogus", "missing"):
+            for cmd, kind in TTL_CASES:
+                with self.subTest(name=name, cmd=cmd):
+                    fx.reset_main()
+                    if name == "bogus":
+                        fx.write_state("running", started_at="not-a-date")
+                    else:
+                        fx.write_state("running", raw=raw_no_start)
+                    fx.clear_gate()
+                    rc, _, err = fx.sh(cmd)
+                    self.assertNotEqual(rc, 0)
+                    self.assertFalse(self._main_moved(kind))
+                    self.assertIn(TAG, err)
+        # updated_at が不正なら started_at にフォールバックして素通り
+        cmd, kind = TTL_CASES[0]
+        fx.reset_main()
+        fx.write_state("running", started_at=_ago(25), updated_at="garbage")
+        fx.clear_gate()
+        rc, _, err = fx.sh(cmd)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self._main_moved(kind))
 
     def test_gate_invalid_denied(self):
         fx = self.fx

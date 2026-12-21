@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _util import AF_GUARD, INSTALL, Fixture  # noqa: E402
@@ -55,6 +56,13 @@ ALLOW_IDLE = ["gh pr merge 1", "git push --no-verify", "git -c core.hooksPath=/d
               "rm .git/hooks/pre-push"]
 
 
+def _ago(hours):
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+
+
+TTL_DENY = ["gh pr merge 1 --merge", "git commit -n -m x", "python3 %s uninstall" % INSTALL]
+
+
 class TestAfGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -89,6 +97,35 @@ class TestAfGuard(unittest.TestCase):
                 rc, err = self.call(c)
                 self.assertEqual(rc, 2, err)
                 self.assertIn("[auto-flow guard]", err)
+
+    def test_stale_running_allowed(self):
+        self.fx.write_state("running", started_at=_ago(25)); self.fx.clear_gate()
+        try:
+            for c in TTL_DENY:
+                with self.subTest(c=c):
+                    rc, err = self.call(c)
+                    self.assertEqual(rc, 0, err)
+        finally:
+            self.fx.write_state("completed")
+
+    def test_fresh_running_still_denied(self):
+        self.fx.write_state("running", started_at=_ago(23)); self.fx.clear_gate()
+        try:
+            for c in TTL_DENY:
+                with self.subTest(c=c):
+                    rc, err = self.call(c)
+                    self.assertEqual(rc, 2, err)
+                    self.assertIn("[auto-flow guard]", err)
+        finally:
+            self.fx.write_state("completed")
+
+    def test_unparsable_time_fail_closed(self):
+        self.fx.write_state("running", started_at="bogus"); self.fx.clear_gate()
+        try:
+            rc, err = self.call("gh pr merge 1 --merge")
+            self.assertEqual(rc, 2, err)
+        finally:
+            self.fx.write_state("completed")
 
     def test_running_allowed(self):
         self.fx.write_state("running"); self.fx.clear_gate()
