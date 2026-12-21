@@ -26,8 +26,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 MAX_DIFF_LINES = 600  # 長すぎる差分は切り詰める
 
 
-def run_git(args: list[str]) -> tuple[str, int]:
-    """gitコマンドを実行して (stdout, returncode) を返す。"""
+def run_git(args: list[str], strip: bool = True) -> tuple[str, int]:
+    """gitコマンドを実行して (stdout, returncode) を返す。
+
+    strip=False のときは stdout をそのまま返す（porcelain 出力の先頭の空白を守るため）。
+    """
     result = subprocess.run(
         ["git"] + args,
         capture_output=True,
@@ -35,22 +38,28 @@ def run_git(args: list[str]) -> tuple[str, int]:
         encoding="utf-8",
         errors="replace",
     )
-    return result.stdout.strip(), result.returncode
+    return (result.stdout.strip() if strip else result.stdout), result.returncode
 
 
-def get_changed_files() -> list[dict]:
-    """変更ファイルの一覧と状態を取得する。"""
-    output, _ = run_git(["status", "--porcelain"])
+def parse_porcelain_z(raw: str) -> list[dict]:
+    """`git status --porcelain=v1 -z` の出力を解析して変更ファイルの一覧を返す。
+
+    各エントリは `XY path`。X または Y が R/C のときは次のフィールド（元のパス）を読み飛ばす
+    （-z では新しいパスが先に来る）。パスには strip をかけない。
+    """
+    fields = raw.split("\0")
     files = []
-    for line in output.splitlines():
-        if not line.strip():
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if not entry:
             continue
-        staged_status = line[0]
-        unstaged_status = line[1]
-        filename = line[3:].strip()
-        # リネームの場合は "old -> new" 形式になるので新ファイル名だけ取る
-        if " -> " in filename:
-            filename = filename.split(" -> ")[-1]
+        staged_status = entry[0]
+        unstaged_status = entry[1]
+        filename = entry[3:]
+        if staged_status in ("R", "C") or unstaged_status in ("R", "C"):
+            i += 1  # 元のパスを読み飛ばす
         files.append({
             "path": filename,
             "staged": staged_status.strip() or None,
@@ -58,6 +67,12 @@ def get_changed_files() -> list[dict]:
             "extension": Path(filename).suffix.lstrip(".") or "none",
         })
     return files
+
+
+def get_changed_files() -> list[dict]:
+    """変更ファイルの一覧と状態を取得する。"""
+    output, _ = run_git(["status", "--porcelain=v1", "-z"], strip=False)
+    return parse_porcelain_z(output)
 
 
 def get_diff_content(max_lines: int = MAX_DIFF_LINES) -> str:

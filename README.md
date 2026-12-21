@@ -106,7 +106,7 @@ imozuru/
 - オプション `--research` / `--economy` / `--quality` / `--no-merge` / `--fresh` / `--handoff <ファイル名>`、「auto-flow 再開」で中断地点から再開
 - 成果物は `.auto-flow/<実行ID>/` に保存
 
-※ [claude-auto-flow](https://github.com/rapyutapazoo-design/claude-auto-flow) にも同じ内容を置いています。`auto-flow/` を更新したら、`SKILL.md` と `hooks/` をそちらへも反映してください。
+※ [claude-auto-flow](https://github.com/rapyutapazoo-design/claude-auto-flow) にも同じ内容を置いています。`auto-flow/` を更新したら、`SKILL.md`・`references/`・`hooks/` をそちらへも反映してください。
 
 **起動トリガー:** 「オートフロー」「auto-flow」「自律実行して」「自動で最後まで進めて」「全自動で進めて」、`/auto-flow <課題>`
 
@@ -181,6 +181,12 @@ python3 ~/.claude/skills/auto-flow/hooks/install_guards.py uninstall --repo <rep
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s auto-flow/hooks/tests -v
+```
+
+git-workflow（`scripts/analyze_diff.py`）のテスト:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s git-workflow/tests -v
 ```
 
 テストでは HOME と git 設定が隔離されます。

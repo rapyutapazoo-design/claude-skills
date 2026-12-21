@@ -120,6 +120,7 @@ imozuru/
 git-workflow/
 ├── SKILL.md                        # スキル定義・フロー手順
 ├── scripts/analyze_diff.py         # git diff を構造化JSONで出力
+├── tests/test_analyze_diff.py      # analyze_diff.py の回帰テスト（unittest）
 ├── references/coding_standards.md  # プロジェクトのコーディング規約
 └── assets/review_template.md       # レビュー結果の出力テンプレート
 ```
@@ -134,7 +135,15 @@ git-workflow/
 
 ```
 auto-flow/
-├── SKILL.md                  # スキル定義・フロー手順
+├── SKILL.md                  # スキル定義・フロー手順（本体。場面ごとに references/ を Read する段階読み込み）
+├── references/               # 本体から読まれる詳細（本体と同じ拘束力）
+│   ├── startup.md            # [0] 起動の手順1a〜12・起動時の解析
+│   ├── prompts.md            # サブエージェント用プロンプト雛形・[8] 報告雛形
+│   ├── gate-merge.md         # G7 ベース取り込み・マージ手順の詳細
+│   ├── schemas.md            # 成果物表・state.json / gate.json スキーマ
+│   ├── recovery.md           # 再開・中止・stash 復元・縮退モード
+│   ├── design-notes.md       # 設計上の注記・個別スキルとの関係
+│   └── checklist.md          # G7・TTL の手動確認チェックリスト
 └── hooks/
     ├── af_common.py          # 共通処理
     ├── af_gate.sh            # Git フックの入口（git_guard.py を呼ぶ）
@@ -142,5 +151,5 @@ auto-flow/
     ├── git_guard.py          # Git フック用ガード
     ├── install_guards.py     # repo ごとのガード設置・撤去
     ├── prompt_token.py       # UserPromptSubmit / UserPromptExpansion 用トークン処理
-    └── tests/                # unittest 一式
+    └── tests/                # unittest 一式（test_skill_docs.py が SKILL.md と references/ の構造を検証）
 ```
