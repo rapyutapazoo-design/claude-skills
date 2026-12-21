@@ -234,6 +234,42 @@ class GuardTests(_Base):
         self.assertNotEqual(rc, 0)
         self.assertEqual(fx.rev("main"), rr)
 
+    def _advance_base_and_merge_into_work(self):
+        """リモート main を進め、作業ブランチにベースを取り込む（SKILL.md [7] G7）。"""
+        fx = self.fx
+        rc, _, err = fx.sh("git commit -q --allow-empty -m base-adv && git push -q origin main",
+                           cwd=fx.other)
+        self.assertEqual(rc, 0, err)
+        self.assertNotEqual(fx.remote_rev(), fx.m0)
+        rc, _, err = fx.sh("git fetch -q origin && git merge -q --no-edit origin/main")
+        self.assertEqual(rc, 0, err)
+        rc, out, _ = fx.sh("git rev-list --parents -n1 HEAD")
+        self.assertEqual(len(out.split()), 3)  # 自身 + 親2つ
+
+    def test_G7_base_advanced_merge_flow(self):
+        fx = self.fx
+        # 肯定: ベース進行 → 取り込み → 新しい head_sha で gate → ff 同期 → ff merge → push
+        self._advance_base_and_merge_into_work()
+        fx.write_gate()
+        rc, _, err = fx.sh("git switch -q main && git pull -q --ff-only && "
+                           "git merge --ff-only %s && git push -q origin main" % WORK)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(fx.rev("main"), fx.rev(WORK))
+        self.assertEqual(fx.rev("main"), fx.remote_rev())
+        # 否定: gate 後にレビューを経ていないコミットが足されたら ff merge は拒否される
+        fx.reset_main()
+        self._advance_base_and_merge_into_work()
+        fx.write_gate()
+        rc, _, err = fx.sh("git commit -q --allow-empty -m unreviewed")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = fx.sh("git switch -q main && git pull -q --ff-only")
+        self.assertEqual(rc, 0, err)
+        synced = fx.rev("main")
+        self.assertEqual(synced, fx.remote_rev())
+        rc, _, err = fx.sh("git merge --ff-only %s" % WORK)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(fx.rev("main"), synced)
+
     def test_pack_refs_harmless(self):
         fx = self.fx
         fx.sh("git pack-refs --all")
