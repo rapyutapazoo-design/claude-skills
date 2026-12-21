@@ -146,6 +146,7 @@ hooks:
 | `stash_restored` | [8] の stash 復元に成功したら true（未復元・退避なしは省略または false） |
 | `degraded` | Git リポジトリなしの縮退モードなら true（通常は false） |
 | `plan_sha256` | [3] 完了時（plan 引き継ぎ時は plan.md 保存・自動補完の完了時）にオーケストレーターが `shasum -a 256 plan.md` で記録した plan.md の SHA-256（small ルートは null。G6 が改ざん検知に使う） |
+| `reviewed_head` | [5] レビューと [6] safe-push を通した作業ブランチ HEAD（[6] 完了後にオーケストレーターが `git rev-parse <work_branch>` で記録。G7 のベース取り込み後は取り込みコミットに更新。G3/G4 と再開の照合に使う。未記録・縮退モードは null） |
 | `stop_reason` | null または文字列。`"stale (TTL 24h)"`・`"user abort"` は固定値 |
 | `preflight` | [0]-6a の結果 `{"test_cmd", "warnings"}`（任意） |
 | `started_at` / `updated_at` / `resumed_at` | `date -u +%Y-%m-%dT%H:%M:%SZ` 形式（resumed_at は再開時のみ） |
@@ -290,17 +291,19 @@ git commit はしない（作業ツリーの変更のみ。作業ブランチ au
 出力（security.md に保存される）: チェック結果（🔴/🟡/🟢）、コミットハッシュ、push 結果。
 ```
 
+[6] 完了後（🔴で push せず終了した場合を除く）、新しいコミットの有無によらずオーケストレーターが `git rev-parse <work_branch>` を state.json `reviewed_head` に記録する（🟡の不合格は G4 が担う）。再開手順4aから戻った [6] では、safe-push に `git diff <base_sha>...HEAD` のコミット済み変更ファイルも検査対象にさせる（新しいコミットが無くても秘密検知を通すため）。
+
 ### [7] マージ判定ゲート — オーケストレーター自身が実行（サブエージェントにしない）
 
 | ID | 条件 |
 |---|---|
 | **G1** | 抑止指示なし（`options.no_merge` が false） |
 | **G2** | impl.md 記載のテスト・ビルドコマンドを**自分で Bash 実行**し終了コード 0。出力を test.log に保存。自己申告は不可。テスト・ビルドが存在しなければ不合格（PR 止め）。impl.md 記載のコマンドを正とし、impl.md に無い場合のみ plan.md「ゲート予測」→ `preflight.test_cmd` の順で使う |
-| **G3** | レビュー重大 0 件、軽微はすべて解消済み |
-| **G4** | safe-push が 🟢 のみ（🟡 は不合格） |
+| **G3** | レビュー重大 0 件、軽微はすべて解消済み。かつ判定時の作業ブランチ HEAD が state.json `reviewed_head` と一致し、作業ツリーがクリーン（`.auto-flow` を除き `git status --porcelain` が空。G2 実行前に判定し、テスト・ビルドの生成物で誤判定しない）。不一致・null・dirty は不合格（レビュー・safe-push を経ていない変更を通さない） |
+| **G4** | safe-push が 🟢 のみ（🟡 は不合格）。G3 と同じく HEAD＝`reviewed_head` が前提 |
 | **G5** | 重要パスに触れていない（下記パターンと変更ファイルを照合） |
 | **G6** | 変更ファイル 15 以内かつ削除は plan.md「ゲート予測」の「削除予定」に明記されたもののみ。`shasum -a 256 plan.md` が state.json `plan_sha256` と一致する場合のみ「削除予定」を有効とし（不一致・未記録は削除予定なし扱い＝削除があれば不合格）、`git diff --name-status <base_sha>...HEAD` の D 行を削除予定一覧と完全照合し、evidence に実削除一覧を書く。予定外の削除、および実装前の plan.md が無い small ルートでの削除は不合格 |
-| **G7** | `git fetch` 後、ベースが `base_sha` から進んでいない。進んでいる場合（比較対象は `origin/<base>`、リモートなしならローカル base）は `git merge-tree --write-tree <base> <work>` でコンフリクトなしを確認し、作業ブランチにベースをマージして G2 を再実行。コンフリクトありは不合格。ベースを取り込んだ場合、リモートありなら gate.json 書き込み前に `git push origin <work>` で作業ブランチを最新化する |
+| **G7** | `git fetch` 後、ベースが `base_sha` から進んでいない。進んでいる場合（比較対象は `origin/<base>`、リモートなしならローカル base）は `git merge-tree --write-tree <base> <work>` でコンフリクトなしを確認し、作業ブランチにベースをマージして G2 を再実行し、G2 再実行が合格した場合のみそのマージコミットを `reviewed_head` に記録する（オーケストレーター自身がコンフリクトなしで作ったベース取り込みのみ。他のコミットは含めない）。G3/G4 は G7 の後に、更新後の HEAD で評価する。コンフリクトありは不合格。ベースを取り込んで G2 再実行が合格した場合のみ、リモートありなら gate.json 書き込み前に `git push origin <work>` で作業ブランチを最新化する（不合格なら push しない） |
 | **G8** | `install_guards.py check --repo . --run-id <ID>` が `ok:true`（設置確認＋プローブ拒否）かつ `authorized:true`（state.auth_id の認可レコードが存在し run_id・時刻が整合）。結果を guard.json に追記し、evidence にモードと auth_id を書く。認可なしは不合格（PR 止め）。Git フックも同条件で main 更新を拒否する |
 
 **G5 の重要パス例**: `**/migrations/**` `db/migrate/**` `**/*.sql` ／ `**/auth/**` `**/*auth*.*` `**/security/**` ／ `.github/workflows/**` `.gitlab-ci.yml` `.circleci/**` `Jenkinsfile` ／ `**/*.tf` `k8s/**` `helm/**` `Dockerfile*` `docker-compose*.yml` ／ 依存マニフェスト（`package.json` `pyproject.toml` `requirements*.txt` `go.mod` `Gemfile` `Cargo.toml`）のメジャーバージョン変更。
@@ -359,7 +362,8 @@ pop が競合した場合、および `stopped`/`failed` の場合は stash を�
 2. state.json の `phase` から再開し、既存の成果物ファイルを入力として読み込む。引き継ぎは `handoff.md` を正とし、`~/.claude/handoff/` は再探索しない（[0] 引き継ぎ探索はやり直さない）。
 3. 作業ブランチに `git switch` してから進める（`degraded: true` なら本手順全体を省略）。再開時は stash を一切触らない（復元は [8] の手順に従う）。switch の前に `git status --porcelain` を確認し、空でなく、かつ現在ブランチが `work_branch` でない場合は、何も変更せず停止して報告する（status は変更せず、`stop_reason` も書き換えない。報告に理由と「クリーンにして再実行」を明記する）。現在ブランチが `work_branch` なら、dirty は auto-flow 自身の未コミット変更とみなし、`git switch` 不要でそのまま進める。
 4. `degraded: true` ならガード再設置は省略し、status を running に戻して `updated_at`・`resumed_at` を設定するだけにする。それ以外は status を running に戻す前に `install_guards.py install --repo . --session "${CLAUDE_SESSION_ID}" --run-id <既存ID>` を実行する（同 run_id の旧認可は install が必ず失効させる。G8 の認可なしはこの再実行で復旧する）。JSON の `authorized` が true なら `auth_id` を更新、**false なら state.json の `auth_id` を null にする**（PR 止めで続行）。その後 status を running に戻し（`stop_reason` は null にする）、`updated_at`（更新しないと再開直後に再失効する）と `resumed_at` を install 後に設定する。対象が PR止め（completed＋G 番号）の場合は `phase: "7-gate"` にも戻し、[7] を1回だけ再判定する（残っている `gate.json` は上書き。不合格なら同じ PR止めで終わる。無限ループにしない）。
-5. PR止めからの再開は手順1・4で自動化済み（state.json の手編集は不要）。
+4a. **レビュー済み HEAD の照合**（`degraded: true` なら省略。手順4の install・status 変更より**前**、手順3の直後に行う）: phase が "6-security" 以降（PR止め・stale を含む）の再開では、リモートがあれば `git fetch origin <work_branch>` し、リモート先端がローカルと異なれば `git merge --ff-only origin/<work_branch>` で取り込む（ff できなければ、state.json を何も変更せず停止し報告する）。その後 `git rev-parse <work_branch>` が `reviewed_head` と一致し、かつ作業ツリーがクリーン（`.auto-flow` を除く）な場合だけ記録された phase（PR止めは "7-gate"）から進む。不一致・null・dirty なら、PR止め後の手動コミット・PR 上の修正・未コミット編集などレビュー・safe-push を経ていない変更があるとみなし、`reviewed_head: null`・`phase: "5-review"`・`review_rounds: 0` に戻して [5]→[6]→[7] を通す（判定に使った値は報告に書く）。
+5. PR止めからの再開は手順1・4・4a で自動化済み（state.json の手編集は不要）。ただし起動時に stash を退避した実行では、PR止めの完了時に [8] が元ブランチへ戻ってユーザーの変更を復元しているため、再開すると手順3の dirty 判定で停止する（既知の制約。ユーザーが変更をコミットまたは退避してから再開する）。
 
 ### 中止
 
