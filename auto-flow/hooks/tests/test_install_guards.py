@@ -5,9 +5,14 @@ import shutil
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _util import Fixture, WORK  # noqa: E402
+
+def _ago(hours):
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+
 
 EVENTS = ("reference-transaction", "pre-push", "pre-commit")
 KEYS = {"ok", "action", "mode", "hooks_dir", "events", "chained", "probe", "git_version", "reason"}
@@ -188,6 +193,36 @@ class TestInstall(InstallBase):
         self.assertEqual(rc, 0, r)
         rc, out, _ = fx.sh("git config --local --get-regexp 'hook.auto-flow-guard'")
         self.assertEqual(out.strip(), "")
+
+    def test_uninstall_allowed_when_stale_running(self):
+        fx = self.fx
+        fx.installer("install", "config")
+        fx.write_state("running", started_at=_ago(25))
+        rc, r = fx.installer("uninstall")
+        self.assertEqual(rc, 0, r)
+        self.assertTrue(r["ok"])
+        rc, out, _ = fx.sh("git config --local --get-regexp 'hook.auto-flow-guard'")
+        self.assertEqual(out.strip(), "")
+
+    def test_uninstall_refused_when_fresh_running(self):
+        fx = self.fx
+        fx.installer("install", "config")
+        fx.write_state("running", started_at=_ago(23))
+        rc, r = fx.installer("uninstall")
+        self.assertEqual(rc, 1)
+        self.assertFalse(r["ok"])
+        fx.write_state("completed")
+        fx.installer("uninstall")
+
+    def test_uninstall_refused_when_time_unparsable(self):
+        fx = self.fx
+        fx.installer("install", "config")
+        fx.write_state("running", started_at="bogus")
+        rc, r = fx.installer("uninstall")
+        self.assertEqual(rc, 1)
+        self.assertFalse(r["ok"])
+        fx.write_state("completed")
+        fx.installer("uninstall")
 
     def test_not_a_repo(self):
         r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(

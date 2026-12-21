@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import unicodedata
 from datetime import datetime
 
@@ -20,6 +21,7 @@ EVENTS = ("reference-transaction", "pre-push", "pre-commit")
 GATE_CHECKS = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8")
 GATE_SCHEMA_VERSION = 3
 TOKEN_TTL = 600  # 起動トークンの有効秒数
+RUN_TTL = 86400  # running の自動失効秒数（24時間）
 AUTH_SKEW = 60  # 時計ずれ許容秒数
 AUTH_DIR_NAME = "auto-flow-auth"
 SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -189,8 +191,27 @@ def hook_extra_roots():
     return roots
 
 
+def run_is_stale(state, now=None):
+    """running が RUN_TTL 以上更新されていなければ True。
+    updated_at 優先、解釈できなければ started_at。どちらも不正・欠落、
+    または未来時刻なら False（fail-closed: running のまま扱う）。"""
+    if not isinstance(state, dict):
+        return False
+    ts = None
+    for key in ("updated_at", "started_at"):
+        ts = parse_iso(state.get(key))
+        if ts is not None:
+            break
+    if ts is None:
+        return False
+    age = (time.time() if now is None else now) - ts
+    if age < 0:
+        return False
+    return age >= RUN_TTL
+
+
 def find_active_run(start, extra=()):
-    """status=running の最新 run を返す。無ければ None。
+    """status=running の最新 run を返す。無ければ None。RUN_TTL 超過の run は非実行扱い。
     state.json が壊れていて生テキストが running を示すときだけ RuntimeError。"""
     found = []
     for root in candidate_roots(start, extra):
@@ -206,7 +227,8 @@ def find_active_run(start, extra=()):
                 if re.search(r'"status"\s*:\s*"running"', raw):
                     raise RuntimeError("state.json が破損しています: %s" % path)
                 continue
-            if isinstance(state, dict) and state.get("status") == "running":
+            if (isinstance(state, dict) and state.get("status") == "running"
+                    and not run_is_stale(state)):
                 d = os.path.dirname(path)
                 found.append({"root": root, "dir": d, "state": state,
                               "run_id": os.path.basename(d)})
