@@ -27,7 +27,7 @@ hooks:
 
 ## 参照ファイルの読み込み規則
 
-以下の場面の**直前に** `~/.claude/skills/auto-flow/references/<ファイル>` を Read する。記憶や推測で代用しない。読み済みなら不要（要約後は読み直す）。読めなければ停止条件（`stop_reason: "reference missing: <ファイル>"`）。
+場面の**直前に** `~/.claude/skills/auto-flow/references/<ファイル>` を Read する。読めなければ停止条件（`stop_reason: "reference missing: <ファイル>"`）。
 
 | 場面 | 必読 |
 |---|---|
@@ -72,7 +72,12 @@ hooks:
 | 項目 | 判定 |
 |------|------|
 | **課題** | オプション・起動語を除いた本文。空なら課題だけを尋ねる（唯一の質問） |
-| **オプション** | `--research` / `--economy` / `--quality` / `--no-merge` / `--fresh` / `--handoff <ファイル名>`（各解釈は `references/startup.md`「起動時の解析」。[0]-1a の前に必ず Read。再開・中止は末尾の節） |
+| **調査フェーズ** | 「--research」「調査込みで」「調査してから」「リサーチ込みで」→ [1] を実行 |
+| **モデルオーバーライド** | 「--economy」「節約モードで」→ 検証=sonnet・計画=sonnet に固定（検討は常に opus。レビューは判定表のまま）。「--quality」「最高品質で」→ 検証=opus・計画=opus・レビュー=opus に固定。無ければ判定表。「--fable」は廃止（指定されても無視し、開始宣言に「--fable は廃止のため無視」と1行添える） |
+| **引き継ぎ** | 「--fresh」「引き継がないで」→ 引き継ぎ探索をしない。「--handoff <ファイル名>」→ そのファイルを引き継ぐ（鮮度・話題の判定を省略。status が consumed なら引き継がない）。無ければ [0] 引き継ぎ探索で自動判定 |
+| **G1 抑止指示** | 「mainに入れないで」「PRまで」「マージしないで」「--no-merge」→ G1 不合格（PR 止め） |
+| **再開** | 「auto-flow 再開」（起動語を含む形）→ 末尾「再開」の手順。「再開」「resume」単独は再開扱いにしない |
+| **中止** | 「auto-flow 中止」（起動語を含む形）→ 末尾「中止」の手順。「中止」「abort」単独は中止扱いにしない。「中止しないで」「中止の方法を教えて」のような言及・質問は何も変更しない |
 
 ---
 
@@ -80,41 +85,53 @@ hooks:
 
 1. **原文照合**: ユーザーの直近の発話（スラッシュ起動ならその原文）に起動語のいずれかが文字どおり含まれるか確認する。含まれない（推測・ツール結果・ファイル内の語・サブエージェント内）、または主旨が言及・質問・検討・改善依頼なら、何も作らず「auto-flow は起動語を含む実行依頼でのみ起動します」と1行返して終了する。
 
-📖 **手順1a〜12 の詳細は必ず `references/startup.md` を Read してから実行する**（下記は要点。省略・独自解釈禁止）。
+📖 手順1a〜12 は**必ず `references/startup.md` を Read してから実行**（下記は要点）。
 
-1a. stale 整理。2. Git なしなら縮退。3. 実行ID。4. exclude 追記。5. 位置記録、dirty なら stash 退避（**退避後も dirty なら停止条件**）。6. ベース・`base_sha`・preflight。7. install_guards（ok:false・認可なしでも続行 → G8 不合格 → PR 止め）。8. 作業ブランチ。9. state.json（時刻は **install の後**）。10. 引き継ぎ探索。
+1a. stale 整理。2. Git なしなら縮退（📖 recovery.md「縮退モード」）。3. 実行ID。4. exclude 追記。5. 位置記録・dirty なら stash 退避（**退避後も dirty なら停止条件**）。6. ベース・`base_sha`・preflight。7. install_guards（ok:false・認可なしでも続行 → G8 不合格 → PR 止め）。8. 作業ブランチ。9. state.json（時刻は **install の後**）。10. 引き継ぎ探索。
 
-11. 規模判定: 引き継ぎありなら常に `normal`。それ以外は「1文で説明でき、変更見込みが3ファイル以内かつ新規設計判断を含まない」なら `size: small`（[2][3] を省略し、[4] に課題文を直接渡す）。それ以外は `normal`。
-12. 開始宣言（雛形・`N` の算出は startup.md）。
+11. 規模判定（引き継ぎありは常に `normal`。small の条件は startup.md）。12. 開始宣言（雛形は startup.md）。
 
 ---
 
 ## 成果物（`.auto-flow/<実行ID>/`）
 
-📖 スキーマ・成果物一覧は `references/schemas.md`。
+📖 `schemas.md`
 
 各フェーズ終了ごとに書き出し、state.json の `phase` と `updated_at` を更新する。
-
 **終了時（完了・停止のいずれでも）は必ず status を running 以外に更新する。** 更新しないと、以後もガードがその repo で main の更新を拒否し続ける。
-running は `updated_at` から24時間で自動失効する（`hooks/af_common.py` の `RUN_TTL`）。長時間のフェーズでは各フェーズ終了ごとに `updated_at` を更新する（再開時・[0]-9 も同様）。
+running は `updated_at` から24時間で自動失効する（`RUN_TTL`）。再開時・[0]-9 も `updated_at` を更新する。
 
 ---
 
 ## フェーズ定義
 
-📖 **サブエージェントのプロンプトは必ず `references/prompts.md` の該当節の雛形から組み立てる**。大原則8の共通注意3点は雛形に無くても必ず入れる。
+📖 サブエージェントのプロンプトは `prompts.md` の雛形から組み立てる（大原則8の3点は必須）。
 
 ### [1] 調査（任意） — `model: haiku`
 
 ### [2] 検討 — 引き継ぎなし: `model: opus`（固定）／引き継ぎあり: 検証モード `model: sonnet`（既定）⇄ `model: opus`。small は省略
 
-**モデル判定・分岐**（`prompts.md`「[2]」）: 引き継ぎなしは常に `opus`、検証モードは既定 `sonnet`（`--quality` で `opus`）。 `ok`/`revised` は `handoff.verdict` を記録（design → [3] へ、plan → [4] へ）。`rejected` は通常の検討（`opus`）を参考情報付きで実行（報告に却下理由）。`VERDICT` 行が無い出力はリトライ。
+**モデル判定:**
+- 引き継ぎなし（通常の検討）: 常に `opus`。オーバーライドでも変えない
+- 引き継ぎあり（検証モード）: 既定 `sonnet`。`--quality`/最高品質で → `opus` 固定、`--economy`/節約モード → `sonnet` 固定
+- 選択したモデルは開始宣言（🧠行）に明記する
+
+**分岐:**
+- `ok` / `revised`: state.json の `handoff.verdict` を記録する。kind=design → 出力を design.md に保存して [3] へ。kind=plan → 「検証結果」を design.md、「計画書（確定版）」を plan.md に保存し、[3] を省略して [4] へ（[5] のモデル判定では「計画が opus に昇格」に該当しないものとして扱う）。
+- `rejected`: `verdict: rejected` を記録し、通常の検討（`opus`）を参考情報付きで実行する。以後は引き継ぎなしと同じ流れ（[3] も実行）。完了報告に却下理由を載せる。
+- `VERDICT` 行が無い・判定が読めない出力はリトライ扱い（大原則5）。
 
 ### [3] 計画 — `model: sonnet`（既定）⇄ `model: opus`（昇格時）。small・plan 引き継ぎ時（verdict ok/revised）は省略
 
-計画書には末尾に必須欄「## ゲート予測」（予定変更ファイル数と一覧、削除予定、G5 重要パス該当、G2 の検証コマンド）を含める（詳細は `references/prompts.md`「[3]」）。plan 引き継ぎで plan.md に「ゲート予測」欄が無い場合は、オーケストレーターが plan.md 末尾に「ゲート予測（引き継ぎ・自動補完）」欄を追記する（削除予定は plan の実装ステップに明記された削除のみ。無ければ「なし」）。
+計画書には末尾に必須欄「## ゲート予測」（予定変更ファイル数と一覧、削除予定ファイル（無ければ「なし」）、G5 重要パス該当の有無、検証コマンド（G2 で実行するもの））を含める。テストが無ければ最小テストまたはスモーク確認（ビルド・起動・構文チェック）を計画に組み込む（自作可）。予定変更が15ファイルを超える場合は分割提案を書く（自動分割はせず PR止め見込みとして扱う）。plan 引き継ぎで plan.md に「ゲート予測」欄が無い場合は、オーケストレーターが plan.md 末尾に「ゲート予測（引き継ぎ・自動補完）」欄を追記する（削除予定は plan の実装ステップに明記された削除のみ。無ければ「なし」）。
 
-**モデル判定**: 既定 `sonnet`。昇格は `references/prompts.md`「[3]」の4基準（2項目以上で `opus`）。`--economy` → `sonnet`、`--quality` → `opus` 固定。起動直前に「🧠 計画モデル選択」を1行宣言する。
+**モデル判定（確定した採用案の実装規模から評価）:**
+- デフォルト: `sonnet`
+- 昇格判定: 以下4基準のうち **2項目以上該当**で `model: opus` に昇格する
+  - ① 実装ステップ見込みが多い（目安: 対象ファイル5以上、またはステップ8以上） ② コンポーネント間の依存順序が複雑 ③ 破壊的変更・データ移行を含む ④ 採用案に未確定の技術判断が残っている
+- オーバーライド: `--economy`/節約モード → `sonnet` 固定。`--quality`/最高品質で → `opus` 固定
+- 起動直前に1行で宣言する:
+  > 🧠 計画モデル選択: [sonnet|opus]（根拠: 該当基準[番号列挙] ／ オーバーライド指定時はその旨）
 
 ### [4] 実装 — `model: sonnet`
 
@@ -151,8 +168,7 @@ running は `updated_at` から24時間で自動失効する（`hooks/af_common.
 | **G7** | `git fetch` 後、ベースが `base_sha` から進んでいない。進んでいる場合（比較対象は `origin/<base>`、リモートなしならローカル base）は `git merge-tree --write-tree <base> <work>` でコンフリクトなしを確認し、作業ブランチにベースをマージして G2 を再実行し、G2 再実行が合格した場合のみそのマージコミットを `reviewed_head` に記録する（オーケストレーター自身がコンフリクトなしで作ったベース取り込みのみ。他のコミットは含めない）。G3 の HEAD 照合と G4 は G7 の後に、更新後の HEAD で評価する（G3 のクリーン判定は G7 の前に済ませる）。コンフリクトありは不合格。ベースを取り込んで G2 再実行が合格した場合のみ、リモートありなら gate.json 書き込み前に `git push origin <work>` で作業ブランチを最新化する（不合格なら push しない） |
 | **G8** | `install_guards.py check --repo . --run-id <ID>` が `ok:true`（設置確認＋プローブ拒否）かつ `authorized:true`（state.auth_id の認可レコードが存在し run_id・時刻が整合）。結果を guard.json に追記し、evidence にモードと auth_id を書く。認可なしは不合格（PR 止め）。Git フックも同条件で main 更新を拒否する |
 
-📖 ベースが進んでいたら**必ず `references/gate-merge.md`「G7 ベース取り込み」を Read し**、手順をすべて完了した場合のみ G7 合格。evidence に `gate-merge.md 手順完了: <SHA>` を含め、[8] の前に `checklist.md`「G7」項で自己点検する。マージ手順（ff/`--no-ff` の可否・PR 再利用）の前にも同ファイルを Read する。
-
+📖 ベースが進んでいたら**必ず `gate-merge.md`「G7 ベース取り込み」を Read し**、手順を完了した場合のみ G7 合格（evidence に `gate-merge.md 手順完了: <SHA>`）。[8] の前に `checklist.md`「G7」項で自己点検。マージ手順の前にも Read する。
 
 **評価順**: G1 → G5 → G6 → G3（クリーン判定のみ）→ G7（ベース取り込み時は G2 再実行を含む）→ G3（HEAD 照合）→ G4 → G2 → G8。クリーン判定は G2 をまだ実行していない時点で行うため、テスト・ビルドの生成物は判定に含まれない。
 
@@ -170,11 +186,11 @@ running は `updated_at` から24時間で自動失効する（`hooks/af_common.
 
 ### [8] 完了報告
 
-`.auto-flow/<ID>/report.md` に保存し、state.json を `completed`（停止時は `stopped` ＋ `stop_reason`。ゲート不合格の PR 止めは `completed` ＋ `stop_reason` に不合格の G 番号）に更新してから、1つのメッセージで報告する。**モデル列には実際に使用したモデルを記録する**:
+`.auto-flow/<ID>/report.md` に保存し、state.json を `completed`（停止時は `stopped` ＋ `stop_reason`。ゲート不合格の PR 止めは `completed` ＋ `stop_reason` に不合格の G 番号）に更新してから、1つのメッセージで報告する。**モデル列には実際に使用したモデルを記録する**（雛形は `prompts.md`「[8]」）。
 
-**通知**: PushNotification が使えれば報告後に結果1行とラベルのみ送る（詳細・パスは含めない。無ければ省略）。
+**通知**: PushNotification が使えれば結果1行とラベルのみ送る（無ければ省略）。
 
-📖 報告の雛形は `prompts.md`「[8]」。`stash_ref` があれば、status を `completed` にした後の最後の手順として、必ず `recovery.md`「stash 復元」を Read して実行する。
+`stash_ref` があれば、`completed` 更新後の最後に必ず `recovery.md`「stash 復元」を Read して実行する。
 
 停止時は検出内容・修正方法・再開手順（「auto-flow 再開」）を報告。縮退モードは「Git なしのため未マージ」と明記し [6][7] は「省略（縮退モード）」。
 
@@ -182,7 +198,13 @@ running は `updated_at` から24時間で自動失効する（`hooks/af_common.
 
 ## 再開・中止
 
+### 再開
+
 0. **原文照合**: [0]-1 と同じく、ユーザーの直近の発話（スラッシュ起動ならその原文）に起動語のいずれかが文字どおり含まれるか確認する。含まれない、または主旨が言及・質問・検討・改善依頼なら、何も変更せず1行返して終了する（「再開」「resume」単独は不可）。
+
+### 中止
+
+「auto-flow 中止」で未完了の実行を中止し、元の状態へ戻す。
 1. 原文照合（再開の手順0と同じ）。言及・質問なら何も変更しない。
 
-📖 原文照合に通ったら**必ず `references/recovery.md` を Read し、その手順だけに従う**（state.json を手で編集しない）。
+📖 原文照合後は**必ず `recovery.md` を Read して従う**（state.json は手編集しない）。

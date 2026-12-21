@@ -268,6 +268,7 @@ class GuardTests(_Base):
         self.assertEqual(synced, fx.remote_rev())
         rc, _, err = fx.sh("git merge --ff-only %s" % WORK)
         self.assertNotEqual(rc, 0)
+        self.assertIn(TAG, err)
         self.assertEqual(fx.rev("main"), synced)
 
     def test_pack_refs_harmless(self):

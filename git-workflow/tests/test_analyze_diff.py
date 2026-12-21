@@ -115,6 +115,16 @@ class AnalyzeDiffTests(RepoCase):
         self.assertEqual(files[2]["path"], "d/")
         self.assertEqual(files[2]["staged"], "?")
 
+    def test_parse_porcelain_z_unstaged_rename(self):
+        # `git add -N` 済みファイルの作業ツリーでのリネームは Y 側が R になる
+        mod = load_module()
+        files = mod.parse_porcelain_z(" R new\0old\0 M b\0")
+        self.assertEqual([f["path"] for f in files], ["new", "b"])
+        self.assertEqual(files[0]["unstaged"], "R")
+        self.assertIsNone(files[0]["staged"])
+        files = mod.parse_porcelain_z(" C new\0old\0")
+        self.assertEqual([f["path"] for f in files], ["new"])
+
 
 if __name__ == "__main__":
     unittest.main()

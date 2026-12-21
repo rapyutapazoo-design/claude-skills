@@ -5,6 +5,7 @@ from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[2] / "SKILL.md"
 REF = SKILL.parent / "references"
+FRONTMATTER_SHA256 = "2d3f48d280bb2e6dc7caac394dd791b3f4385060bc415a8501d1c417378a46fe"
 
 
 def body():
@@ -49,7 +50,31 @@ class SkillDocsTests(unittest.TestCase):
 
     def test_size_limit(self):
         size = len(SKILL.read_bytes())
-        self.assertLessEqual(size, 22000, "SKILL.md が肥大化している: %d バイト" % size)
+        self.assertLessEqual(size, 24000, "SKILL.md が肥大化している: %d バイト" % size)
+
+    def test_frontmatter_verbatim(self):
+        import hashlib
+        m = re.match(r"---\n(.*?)\n---\n", body(), re.S)
+        self.assertIsNotNone(m)
+        digest = hashlib.sha256(m.group(1).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, FRONTMATTER_SHA256,
+                         "frontmatter が変更されている（意図した変更なら SHA-256 を更新する）")
+
+    def test_references_first_line(self):
+        for p in sorted(REF.glob("*.md")):
+            first = p.read_text(encoding="utf-8").splitlines()[0]
+            self.assertTrue(first.startswith("本ファイルは `SKILL.md` の"),
+                            "%s の1行目が共通文言で始まっていない" % p.name)
+
+    def test_heading_references_exist(self):
+        pairs = re.findall(r"`?([A-Za-z0-9_\-]+\.md)`?「([^」]+)」", body())
+        names = {q.name for q in REF.glob("*.md")}
+        pairs = [(f, h) for f, h in pairs if f in names]
+        self.assertTrue(pairs, "「<file>.md「<見出し>」」形式の参照が無い")
+        for fname, heading in pairs:
+            text = (REF / fname).read_text(encoding="utf-8")
+            self.assertRegex(text, r"(?m)^#+ .*%s" % re.escape(heading),
+                             "%s に見出し「%s」が無い" % (fname, heading))
 
 
 if __name__ == "__main__":

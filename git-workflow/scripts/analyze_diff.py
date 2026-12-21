@@ -44,7 +44,7 @@ def run_git(args: list[str], strip: bool = True) -> tuple[str, int]:
 def parse_porcelain_z(raw: str) -> list[dict]:
     """`git status --porcelain=v1 -z` の出力を解析して変更ファイルの一覧を返す。
 
-    各エントリは `XY path`。X が R/C のときは次のフィールド（元のパス）を読み飛ばす
+    各エントリは `XY path`。X または Y が R/C のときは次のフィールド（元のパス）を読み飛ばす
     （-z では新しいパスが先に来る）。パスには strip をかけない。
     """
     fields = raw.split("\0")
@@ -58,7 +58,7 @@ def parse_porcelain_z(raw: str) -> list[dict]:
         staged_status = entry[0]
         unstaged_status = entry[1]
         filename = entry[3:]
-        if staged_status in ("R", "C"):
+        if staged_status in ("R", "C") or unstaged_status in ("R", "C"):
             i += 1  # 元のパスを読み飛ばす
         files.append({
             "path": filename,
