@@ -152,5 +152,41 @@ class TestAfGuard(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+class TestRunIsStale(unittest.TestCase):
+    """af_common.run_is_stale の単体テスト（now を渡して境界を確認）。"""
+
+    NOW = 1_800_000_000
+
+    @staticmethod
+    def _iso(epoch):
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        import af_common
+        cls.af_common = af_common
+
+    def _stale(self, state):
+        return self.af_common, self.af_common.run_is_stale(state, now=self.NOW)
+
+    def test_boundary(self):
+        ttl = self.af_common.RUN_TTL
+        self.assertTrue(self._stale({"updated_at": self._iso(self.NOW - ttl)})[1])
+        self.assertFalse(self._stale({"updated_at": self._iso(self.NOW - ttl + 1)})[1])
+
+    def test_future_is_not_stale(self):
+        self.assertFalse(self._stale({"updated_at": self._iso(self.NOW + 3600)})[1])
+
+    def test_non_dict_is_not_stale(self):
+        for v in (None, [], "x", 1):
+            self.assertFalse(self._stale(v)[1])
+
+    def test_future_updated_at_beats_old_started_at(self):
+        st = {"updated_at": self._iso(self.NOW + 3600),
+              "started_at": self._iso(self.NOW - 10 * 86400)}
+        self.assertFalse(self._stale(st)[1])
+
+
 if __name__ == "__main__":
     unittest.main()
