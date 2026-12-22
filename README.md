@@ -92,11 +92,11 @@ imozuru/
 1. 準備（Git の有無、未保存の変更、テストの有無と変更前の結果を確認）
 2. 診断（問題点を「効果」と「壊れるリスク」付きで一覧にし、ユーザーが選ぶまで何も変えない）
 3. 安全確保（テストがなければ最小限のテストを作り、変更前に合格することを確認）
-4. 実行（控え → 1項目だけ直す → テスト。失敗したらその項目だけ戻す。`git stash` などは使わない）
+4. 実行（控え → 1項目だけ直す → 記録 → テスト。失敗したらその項目だけ戻す。`git stash` などは使わない）
 5. 報告（平易な説明。コミットを望む場合は受け渡し）
 
 - `/simplify` との関係: 整理は本スキル自身が行う。`/simplify` は、未コミットの差分が対象で「直近の変更の整理」を選んだ場合だけ任意で使う
-- git-workflow との連携: 本スキルは git の書き込みをしない。コミットする場合は git-workflow のモードB（コミットとプッシュは一続き）に渡す。Git リポジトリでなければ報告で終了する
+- git-workflow との連携: 本スキルは git の書き込みをしない。コミットする場合は git-workflow のモードB（コミットとプッシュは一続き）に渡す。レビューだけならモードA、safe-push の起動語があれば safe-push。Git リポジトリでなければ報告で終了する
 - 配置: `~/.claude/skills/refactor-guide`
 
 ```
@@ -104,8 +104,9 @@ refactor-guide/
 ├── SKILL.md                        # スキル定義・フロー手順
 ├── references/checklist.md         # 診断の観点集
 ├── references/backup-restore.md    # 控えと復元の手順
+├── scripts/backup.py               # 控え・記録・復元・削除
 ├── assets/report_template.md       # 報告の雛形
-└── tests/test_skill_docs.py        # 文書の構造と復元の例の検証（unittest）
+└── tests/                          # 文書の検査と backup.py の回帰テスト（unittest）
 ```
 
 **起動トリガー:** 「リファクタリングして」「コードを整理して」（「〜してください」を含む）
@@ -219,7 +220,7 @@ git-workflow（`scripts/analyze_diff.py`）のテスト:
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s git-workflow/tests -v
 ```
 
-refactor-guide（文書の構造と、控え・復元の例）のテスト:
+refactor-guide（文書の検査と、控え・復元スクリプト）のテスト:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s refactor-guide/tests -v

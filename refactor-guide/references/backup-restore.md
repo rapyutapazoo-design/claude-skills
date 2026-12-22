@@ -1,212 +1,88 @@
 # 控えと復元の手順
 
-段階3でテストを作る前と、段階4の最初の控えの前に読みます。
+段階3でテストを作る前と、段階4の最初の控えの前に読みます。控えと復元は `scripts/backup.py` で行い、手作業のコピーや削除はしません。
 
-## 共通の約束
-- `REPO` は対象フォルダ、`BK` は控え場所です。どちらも絶対パスです。
-- 変数はコマンドの実行をまたいで残りません。`BK` のパスを控え、毎回 `REPO='...'` `BK='...'` を指定し直します。
-- 一覧ファイルは1行に1ファイルで、`REPO` からの相対パス（`./` 付き）です。絶対パスや `..` を含む行があれば中止します。
-- 改行を含むファイル名は対象外です。
-- 控えは項目ごとに新しく作ります。
-- どれかが失敗したら先へ進まず、控えは消しません。
+`<このスキルのフォルダ>` は、SKILL.md がある場所の絶対パスに置き換えます。
 
 ## 使う順番
-1. `make-backup-dir`
-2. 対象の一覧を `"$BK/targets.txt"` に用意する
-3. `backup`
-4. 1項目だけ編集する
-5. `record-new`（テストより前）
-6. テスト。失敗したら `restore`、`verify`、テストの再実行
-7. 全項目の確認が終わったら `cleanup`
+開発サーバーや監視ツールなど、ファイルを書き換えるものを止めてから控えを取ります。
 
-## 対象の一覧の決め方
-- 対象が事前に決まるときは、変更・作成・削除・改名の前と後のファイルを `targets.txt` に手で列挙します。
-- 決まらないとき（`/simplify` を含む）は、`list-git` か `list-nogit` で範囲全体を控えます。
-- 大文字と小文字だけを変える改名は、範囲全体を控えます。
+項目ごとに、新しい控えを作ります。
 
-## 例
+1. 控えを取る。表示された控え場所（`BK`）を覚えておく
+2. 1項目だけ編集する
+3. 記録する（テストより前。1回だけ）
+4. テストを実行する
+5. 失敗したら戻して、テストを再実行する
+6. 全項目の確認が終わったら控えを削除する
 
-### 控え場所を作る
-<!-- example:make-backup-dir -->
+どれかが失敗（非0で終了）したら先へ進まず、控えは消しません。
+
+## 控えを取る
+対象が事前に決まるときは、これから変更・作成・削除・改名するファイルを、改名の前と後の両方とも列挙します。`--files` は最後に書きます。
+
 ```bash
-set -eu
-: "${REPO:?}"
-BK=$(mktemp -d "${TMPDIR:-/tmp}/refactor-guide.XXXXXX")
-case "$(cd "$BK" && pwd -P)/" in
-  "$(cd "$REPO" && pwd -P)"/*) rmdir "$BK"; printf '控え場所が対象フォルダの中です\n' >&2; exit 1 ;;
-esac
-: > "$BK/.refactor-guide-backup"
-printf '%s\n' "$BK"
+python3 <このスキルのフォルダ>/scripts/backup.py start --repo '対象フォルダ' --files 'src/a.py' 'src/新しい名前.py'
 ```
 
-### 一覧を作る（Git リポジトリ）
-`record-new` 用に取り直すときは `LIST="$BK/after.txt"` を指定します。
+決まらないとき（`/simplify` を含む）は、範囲全体を控えます。
 
-<!-- example:list-git -->
 ```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-LIST="${LIST:-$BK/targets.txt}"
-git -C "$REPO" ls-files -z --cached --others --exclude-standard > "$BK/list.z"
-while IFS= read -r -d '' f; do
-  case "$f" in *'
-'*) printf '改行を含む名前は対象外です\n' >&2; continue ;; esac
-  if [ -L "$REPO/$f" ] || [ -f "$REPO/$f" ]; then printf './%s\n' "$f"; fi
-done < "$BK/list.z" > "$LIST"
+python3 <このスキルのフォルダ>/scripts/backup.py start --repo '対象フォルダ' --all
 ```
 
-ignore 対象（Git が無視するファイル）は一覧に入りません。編集する予定があれば `targets.txt` に手で足します。
+指定した名前とディスク上の名前が大文字小文字だけ違うときは、ディスク上の名前に直して控えます（改名の前後を両方列挙した場合は直しません）。`--files` でまだ無いファイルは表示されます。打ち間違いでないか確かめます。
 
-### 一覧を作る（Git でないフォルダ）
-依存物・生成物は除きます。除く名前がソースのフォルダに使われていないか、先に確認します。使われていれば、そのファイルを手で足します。
+`--all` が控えるのは、次のファイルです。
 
-<!-- example:list-nogit -->
+- Git リポジトリ: 追跡中と、無視されていない未追跡
+- Git でないフォルダ: `node_modules`、`.venv`、`venv`、`__pycache__`、`dist`、`build`、`.next`、`target` を除く全ファイル
+
+無視されたファイル（`.env` など）や、除いた名前のフォルダの中を直す場合は、`--files` で列挙します。
+
+Git リポジトリの `--all` は、サブモジュールと入れ子の Git リポジトリの中を控えません（開始時に警告します）。中の変更は戻らず、中の新規ファイルも消しません。中を直す場合は `--repo` にそのフォルダを指定して別に控えるか、`--files` で中のファイルを列挙します。
+
+## 記録する
+編集を終えた直後に使います。表示された一覧に、自分が変えていないファイルがないか確かめます。
+
+控えてから記録するまでの間にユーザーが変えた・作ったファイルも一覧に入り、戻すと巻き戻し・削除されます。覚えのないファイルが一覧にあれば、`restore` せずにユーザーに確認します。
+
 ```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-LIST="${LIST:-$BK/targets.txt}"
-cd "$REPO"
-find . \( -type d \( -name node_modules -o -name .git -o -name .venv -o -name venv \
-  -o -name __pycache__ -o -name dist -o -name build -o -name .next -o -name target \) -prune \) \
-  -o \( \( -type f -o -type l \) -print0 \) > "$BK/list.z"
-while IFS= read -r -d '' f; do
-  case "$f" in *'
-'*) printf '改行を含む名前は対象外です\n' >&2; continue ;; esac
-  printf '%s\n' "$f"
-done < "$BK/list.z" > "$LIST"
+python3 <このスキルのフォルダ>/scripts/backup.py record --backup 'BK'
 ```
 
-### 控えを取る
-権限と更新時刻を保ち、リンクはリンクのまま控えます。
+- 戻すのは、ここで「新規」「削除」「変更」と表示されたファイルだけです。記録の後に作られたファイルは消しません。
+- `--files` で控えた場合、列挙していないファイルの内容が変わったかは分かりません。列挙していない新規ファイルは表示だけして、消しません。
+- `--all` でも、控えなかったファイル（無視されたものなど）の内容の変化は分かりません。
 
-<!-- example:backup -->
+## 戻す
+
 ```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-[ -f "$BK/.refactor-guide-backup" ] && [ -f "$BK/targets.txt" ]
-[ ! -e "$BK/existed.txt" ] || { printf '控え済みです。新しい控え場所を作ってください\n' >&2; exit 1; }
-while IFS= read -r line || [ -n "$line" ]; do
-  case "$line" in ''|.|./|/*) printf '不正な行: %s\n' "$line" >&2; exit 1 ;; esac
-  case "/$line/" in */../*) printf '不正な行: %s\n' "$line" >&2; exit 1 ;; esac
-done < "$BK/targets.txt"
-cd "$REPO"
-mkdir -p "$BK/files"
-: > "$BK/existed.txt"; : > "$BK/absent.txt"; : > "$BK/new.txt"
-while IFS= read -r line || [ -n "$line" ]; do
-  rel="${line#./}"
-  if [ -L "./$rel" ] || [ -f "./$rel" ]; then
-    mkdir -p "$(dirname "$BK/files/$rel")"
-    cp -pR "./$rel" "$BK/files/$rel"
-    printf './%s\n' "$rel" >> "$BK/existed.txt"
-  elif [ -e "./$rel" ]; then
-    printf 'ファイルではありません: %s\n' "$rel" >&2; exit 1
-  else
-    printf './%s\n' "$rel" >> "$BK/absent.txt"
-  fi
-done < "$BK/targets.txt"
+python3 <このスキルのフォルダ>/scripts/backup.py restore --backup 'BK'
 ```
 
-### 新しく作ったファイルを記録する
-編集の直後、テストを実行する前に使います（テストの出力物を混ぜないため）。範囲を丸ごと控えた場合は、先に `LIST="$BK/after.txt"` で一覧を取り直します。手で列挙した場合は、作成・改名先がすべて `absent.txt` にあるか確認し、足りなければ追記します。
+先に全件を検査し、1つでも問題があれば何も変えずに中止します。戻した後は自動で照合します。主な中止の理由と対処は次のとおりです。
 
-<!-- example:record-new -->
+| 理由 | 対処 |
+|---|---|
+| 記録した後に変わっている | ユーザーの編集かもしれません。上書きせず、ユーザーに確認する。不要なキャッシュなどの新規ファイルなら、確認して消してから、もう一度実行する |
+| 控えていないファイルが消えたまま | 移動先から手で戻して、もう一度実行する。消えたのが不要な一時ファイルなら、ユーザーに確認し、同じ名前の空ファイルを置いて再実行する |
+| 親フォルダがリンクに置き換わっている | リンク先を触らないよう、ユーザーに確認する |
+| 戻す位置が空でない・名前だけが違う | 中のファイルを確認して移してから、もう一度実行する |
+| 控えが欠けているか壊れている | 自動では戻せません。ユーザーに伝える |
+
+戻した・消したファイル名と、退避先が表示されます。上書き・削除した内容は、控え場所の `discarded/` に残ります。ユーザーの編集まで戻したと気づいたら、控えを削除する前に `discarded/` から取り出します。途中で失敗した場合は、原因を直して再実行できます。
+
+戻らないもの:
+
+- 拡張属性、更新時刻、ハードリンクのつながり（別名側は編集後の内容のままになることがあります）
+- 検査と書き込みの間に、別のプロセスが加えた変更は防げません
+- 整理で作った空フォルダは残ることがあります
+
+## 控えを削除する
+
 ```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-[ -f "$BK/existed.txt" ]
-cd "$REPO"
-if [ -f "$BK/after.txt" ]; then
-  # 無視の設定が変わると、元からあるファイルが「新規」に見えるので中止する
-  while IFS= read -r line; do
-    case "$line" in */.gitignore)
-      cmp -s "$line" "$BK/files/${line#./}" || { printf '.gitignore が変わりました。new.txt を手で書いてください\n' >&2; exit 1; } ;;
-    esac
-  done < "$BK/existed.txt"
-fi
-: > "$BK/new.raw"
-while IFS= read -r line || [ -n "$line" ]; do
-  if [ -L "$line" ] || [ -f "$line" ]; then printf '%s\n' "$line" >> "$BK/new.raw"; fi
-done < "$BK/absent.txt"
-if [ -f "$BK/after.txt" ]; then
-  LC_ALL=C sort -u "$BK/targets.txt" > "$BK/before.sorted"
-  LC_ALL=C sort -u "$BK/after.txt" > "$BK/after.sorted"
-  LC_ALL=C comm -13 "$BK/before.sorted" "$BK/after.sorted" >> "$BK/new.raw"
-fi
-LC_ALL=C sort -u "$BK/new.raw" > "$BK/new.txt"
-cat "$BK/new.txt"
+python3 <このスキルのフォルダ>/scripts/backup.py cleanup --backup 'BK'
 ```
 
-表示された一覧に、自分が作っていないファイルがあれば `new.txt` から外します。
-
-### 戻す
-順番は、(1) `new.txt` のファイルを削除、(2) 元のファイル位置が空フォルダになっていれば `rmdir`、(3) 控えからコピーし戻す、です。`new.txt` にないファイルは削除しません。テストの出力物やユーザーが作ったファイルを消さないためです。戻した後は `verify` とテストを再実行します。整理で作った空フォルダは残ることがあります。
-
-<!-- example:restore -->
-```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-[ -f "$BK/.refactor-guide-backup" ] && [ -f "$BK/existed.txt" ] && [ -f "$BK/new.txt" ]
-for list in "$BK/existed.txt" "$BK/new.txt"; do
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ''|.|./|/*) printf '不正な行: %s\n' "$line" >&2; exit 1 ;; esac
-    case "/$line/" in */../*) printf '不正な行: %s\n' "$line" >&2; exit 1 ;; esac
-  done < "$list"
-done
-cd "$REPO"
-while IFS= read -r line || [ -n "$line" ]; do
-  rel="${line#./}"
-  if [ -L "./$rel" ] || [ -f "./$rel" ]; then rm -f "./$rel"; fi
-done < "$BK/new.txt"
-while IFS= read -r line || [ -n "$line" ]; do
-  rel="${line#./}"
-  if [ -d "./$rel" ] && [ ! -L "./$rel" ]; then
-    find "./$rel" -depth -type d -empty -exec rmdir {} \;
-    [ ! -e "./$rel" ] || { printf '空でないフォルダがあります: %s\n' "$rel" >&2; exit 1; }
-  fi
-done < "$BK/existed.txt"
-while IFS= read -r line || [ -n "$line" ]; do
-  rel="${line#./}"
-  mkdir -p "$(dirname "./$rel")"
-  rm -f "./$rel"
-  cp -pR "$BK/files/$rel" "./$rel"
-done < "$BK/existed.txt"
-```
-
-### 一致を確かめる
-不一致があれば非0で終了します。
-
-<!-- example:verify -->
-```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-[ -f "$BK/existed.txt" ] && [ -f "$BK/new.txt" ]
-cd "$REPO"
-ng=0
-while IFS= read -r line || [ -n "$line" ]; do
-  rel="${line#./}"
-  if [ -L "$BK/files/$rel" ]; then
-    [ -L "./$rel" ] && [ "$(readlink "./$rel")" = "$(readlink "$BK/files/$rel")" ] || { printf '不一致: %s\n' "$rel"; ng=1; }
-  else
-    [ ! -L "./$rel" ] && cmp -s "./$rel" "$BK/files/$rel" || { printf '不一致: %s\n' "$rel"; ng=1; }
-  fi
-done < "$BK/existed.txt"
-while IFS= read -r line || [ -n "$line" ]; do
-  if [ -e "$line" ] || [ -L "$line" ]; then
-    # 大文字小文字を区別しない環境では、元のファイルと同じ実体なら問題なし
-    same=$(grep -ixF -e "$line" "$BK/existed.txt" | head -n 1) || same=''
-    [ -n "$same" ] && [ "$line" -ef "$same" ] || { printf '残っています: %s\n' "$line"; ng=1; }
-  fi
-done < "$BK/new.txt"
-exit "$ng"
-```
-
-### 控えを消す
-目印ファイルがある控え場所だけを削除します。
-
-<!-- example:cleanup -->
-```bash
-set -eu
-: "${REPO:?}" "${BK:?}"
-[ -f "$BK/.refactor-guide-backup" ] || { printf '控え場所ではありません: %s\n' "$BK" >&2; exit 1; }
-rm -rf "$BK"
-```
+控えは一時フォルダに作るため、長くは残りません。

@@ -118,8 +118,9 @@ refactor-guide/
 ├── SKILL.md                        # スキル定義・フロー手順
 ├── references/checklist.md         # 診断の観点集
 ├── references/backup-restore.md    # 控えと復元の手順
+├── scripts/backup.py               # 控え・記録・復元・削除
 ├── assets/report_template.md       # 報告の雛形
-└── tests/test_skill_docs.py        # 文書の構造と復元の例の検証（unittest）
+└── tests/                          # 文書の検査と backup.py の回帰テスト（unittest）
 ```
 
 ---
