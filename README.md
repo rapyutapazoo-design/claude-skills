@@ -84,6 +84,36 @@ imozuru/
 
 ---
 
+### 🧹 [`refactor-guide/`](./refactor-guide/)
+
+動作を変えずにコードを整理するときの進行役スキル。テストがなければ先に今の動作を記録し、選ばれた項目を1つずつ直して確かめます。
+
+進め方の5段階:
+1. 準備（Git の有無、未保存の変更、テストの有無と変更前の結果を確認）
+2. 診断（問題点を「効果」と「壊れるリスク」付きで一覧にし、ユーザーが選ぶまで何も変えない）
+3. 安全確保（テストがなければ最小限のテストを作り、変更前に合格することを確認）
+4. 実行（控え → 1項目だけ直す → テスト。失敗したらその項目だけ戻す。`git stash` などは使わない）
+5. 報告（平易な説明。コミットを望む場合は受け渡し）
+
+- `/simplify` との関係: 整理は本スキル自身が行う。`/simplify` は、未コミットの差分が対象で「直近の変更の整理」を選んだ場合だけ任意で使う
+- git-workflow との連携: 本スキルは git の書き込みをしない。コミットする場合は git-workflow のモードB（コミットとプッシュは一続き）に渡す。Git リポジトリでなければ報告で終了する
+- 配置: `~/.claude/skills/refactor-guide`
+
+```
+refactor-guide/
+├── SKILL.md                        # スキル定義・フロー手順
+├── references/checklist.md         # 診断の観点集
+├── references/backup-restore.md    # 控えと復元の手順
+├── assets/report_template.md       # 報告の雛形
+└── tests/test_skill_docs.py        # 文書の構造と復元の例の検証（unittest）
+```
+
+**起動トリガー:** 「リファクタリングして」「コードを整理して」（「〜してください」を含む）
+
+※ 質問・説明・方法の相談・言及・スキルの改善依頼、ツール結果やファイル内の文言、コード以外の整理（フォルダ・文書・メモなど）では起動しません。auto-flow の起動語、「検討」、「計画書を作成して」がある場合はそれぞれのスキルを優先します。
+
+---
+
 ### ⚙️ [`git-workflow/`](./git-workflow/)
 
 コードレビューとコミット・プッシュを一貫して行うスキル。
@@ -187,6 +217,12 @@ git-workflow（`scripts/analyze_diff.py`）のテスト:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s git-workflow/tests -v
+```
+
+refactor-guide（文書の構造と、控え・復元の例）のテスト:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s refactor-guide/tests -v
 ```
 
 テストでは HOME と git 設定が隔離されます。
