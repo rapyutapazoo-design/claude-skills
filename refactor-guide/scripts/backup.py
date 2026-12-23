@@ -218,10 +218,15 @@ def original(manifest, rel):
 
 
 def current(manifest, rel, tree):
-    """state と同じ。ただし、控え時点に無かったファイルの位置が元のフォルダに戻っていれば「無い」とみなす。"""
+    """state と同じ。ただし、控え時点に無かった名前がフォルダになっていれば「無い」とみなす。
+
+    記録でファイルがあった位置が後からフォルダになった場合は、記録後の変更として扱う。
+    """
     now = state(manifest["repo"], rel, tree)
-    if now == {"type": "dir"} and original(manifest, rel) is None and rel in manifest["dirs"]:
-        return None
+    if now == {"type": "dir"} and original(manifest, rel) is None:
+        recorded = (manifest["record"] or {}).get("changed", {}).get(rel)
+        if rel in manifest["dirs"] or recorded is None:
+            return None
     return now
 
 
@@ -241,7 +246,7 @@ def record(bk):
         # 中を控えていないリポジトリは、新規ファイルも消さない（控え後に現れたものを含む）
         folders = set(manifest["skipped"]) | (set(nested_repos(repo, tree)) - set(manifest["nested"]))
         inside = {r for r in new if folders & set(prefixes(r)[:-1])}
-    changed = {r: state(repo, r, tree) for r in set(targets) | (new - unlisted - inside)}
+    changed = {r: current(manifest, r, tree) for r in set(targets) | (new - unlisted - inside)}
     changed = {r: now for r, now in changed.items() if now != original(manifest, r)}
     lost = set(manifest["files"]) - tree[0] - set(targets)
     manifest["record"] = {"changed": changed, "lost": sorted(lost), "unlisted": sorted(unlisted),
@@ -277,7 +282,13 @@ def plan_restore(bk, manifest):
 
     report("控えが欠けているか壊れています:",
            [r for r, b in manifest["targets"].items() if b and b["type"] == "file" and broken(b)])
-    report("親フォルダがリンクに置き換わっています:", linked_parents(repo, rec["changed"]))
+    # 控えた時と同じリンクに戻っている親は、途中で失敗した復元が戻したものなので除く。
+    # その下の親も、戻したリンクの先の中身（scan はたどらない）なので除く
+    linked = linked_parents(repo, rec["changed"])
+    restored = {p for p in linked if original(manifest, p) == {"type": "link", "to": os.readlink(full(repo, p))}}
+    # 控え時にファイルかリンクだが対象外だった位置は、下に書き戻すものがない（手で戻したリンクを通す）
+    restored |= {p for p in linked if p in manifest["files"] and p not in manifest["targets"]}
+    report("親フォルダがリンクに置き換わっています:", {p for p in linked if not restored & set(prefixes(p))})
     if problems:
         raise Abort("\n".join(problems))
 
@@ -298,6 +309,9 @@ def plan_restore(bk, manifest):
     report("記録した後に変わっています:", differs)
 
     def removable(folder):
+        # scan は .git を数えないが、あるとフォルダを消せない
+        if any(".git" in subdirs + names for _, subdirs, names in os.walk(full(repo, folder))):
+            return False
         return all(f in delete for f in files if f.startswith(folder + "/"))
 
     clear, blocked = set(), []
@@ -378,7 +392,7 @@ def restore(bk):
     if wrong:
         raise Abort(listing("戻した後の照合で不一致があります:", wrong))
     print("戻して照合しました（書き戻し {} 件、削除 {} 件）".format(len(write), len(delete)))
-    others = [r for r in manifest["targets"] if state(repo, r, tree) != original(manifest, r)]
+    others = [r for r in manifest["targets"] if current(manifest, r, tree) != original(manifest, r)]
     if others:
         print(listing("記録の後に変わったため、そのままにしたファイル:", others))
     if manifest["record"]["unlisted"]:

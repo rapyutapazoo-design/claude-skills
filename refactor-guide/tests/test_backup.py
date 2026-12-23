@@ -539,6 +539,166 @@ class SecondReviewTest(Base):
         self.assertIn("消せないファイル", self.refused(bk))
 
 
+class ThirdReviewTest(Base):
+    """控えたときに無かった名前が、フォルダになる場合。"""
+
+    def split(self, *files):
+        """ファイルをフォルダに分割して戻す。削除の順番が変わるよう、ハッシュの種を変えて繰り返す。"""
+        for seed in ["0", "1", "2", "3"]:
+            self.env["PYTHONHASHSEED"] = seed
+            shutil.rmtree(self.repo)
+            self.write("src/core.py", "original")
+            before = snapshot(self.repo)
+            bk = self.start(*files)
+            os.remove(self.p("src/core.py"))
+            self.write("src/core/a.py", "a")
+            self.write("src/core/b.py", "b")
+            out = self.record(bk)
+            self.assertNotIn("新規: src/core", out.splitlines())
+            yield bk, before
+
+    def test_split_file_into_folder(self):
+        """再現1: フォルダ名も列挙していても、1回目の restore で戻る。"""
+        for bk, before in self.split("src/core.py", "src/core", "src/core/a.py", "src/core/b.py"):
+            out = self.restore(bk)
+            self.assertNotIn("そのままにした", out)
+            self.assertEqual(snapshot(self.repo), before)
+
+    def test_only_folder_listed(self):
+        """再現2: フォルダ名だけを列挙した場合、中の新規ファイルは消さずに他を戻す。"""
+        for bk, _ in self.split("src/core.py", "src/core/"):
+            out = self.restore(bk)
+            self.assertNotIn("そのままにした", out)
+            self.assertEqual(self.read("src/core.py"), "original")
+            self.assertEqual((self.read("src/core/a.py"), self.read("src/core/b.py")), ("a", "b"))
+
+    def test_deleted_tracked_name_becomes_folder(self):
+        """再現3: --all で、追跡中だが消えている名前がフォルダになる。"""
+        self.git("init", "-q")
+        self.write("bin", "1")
+        self.write("a", "1")
+        self.git("add", "--", "bin", "a")
+        os.remove(self.p("bin"))
+        before = snapshot(self.repo)
+        bk = self.start()
+        self.write("a", "2")
+        self.write("bin/run", "n")
+        self.record(bk)
+        self.restore(bk)
+        self.assertEqual(snapshot(self.repo), before)
+
+    def test_recorded_file_becomes_folder(self):
+        """記録でファイルだった位置が後からフォルダになったら、記録後の変更として中止する。"""
+        for files in [[], ["a", "new"]]:
+            shutil.rmtree(self.repo)
+            self.write("a", "1")
+            bk = self.start(*files)
+            self.write("a", "2")
+            self.write("new", "n")
+            self.record(bk)
+            os.remove(self.p("new"))
+            self.write("new/user", "u")
+            self.assertIn("記録した後に変わっています", self.refused(bk))
+
+    def test_git_inside_folder_to_remove(self):
+        """消すフォルダに .git があれば、途中で失敗せず、何も変えずに中止する。"""
+        for inner in ["x/.git/HEAD", "x/.git", "x/d/.git"]:
+            shutil.rmtree(self.repo)
+            self.write("a", "1")
+            self.write("x", "1")
+            bk = self.start()
+            self.write("a", "2")
+            os.remove(self.p("x"))
+            self.write(inner, "g")
+            self.record(bk)
+            self.assertIn("空でない", self.refused(bk))
+
+
+class FourthReviewTest(Base):
+    def linked_to_folder(self, inner="m.py"):
+        """リンクだった lib を本物のフォルダに変え、z/f も編集して記録する。控え時の状態と控え場所を返す。"""
+        shutil.rmtree(self.repo)
+        self.write("shared/m.py", "shared")
+        self.write("other/m.py", "other")
+        self.write("real/m.py", "real")
+        os.symlink("../real", self.p("shared/sub"))
+        os.symlink("shared", self.p("lib"))
+        self.write("z/f", "1")
+        before = snapshot(self.repo)
+        bk = self.start()
+        os.remove(self.p("lib"))
+        self.write("lib/" + inner, "new")
+        self.write("z/f", "2")
+        self.record(bk)
+        return before, bk
+
+    def relink(self, to):
+        if os.path.islink(self.p("lib")):
+            os.remove(self.p("lib"))
+        elif os.path.isdir(self.p("lib")):
+            shutil.rmtree(self.p("lib"))
+        os.symlink(to, self.p("lib"))
+
+    def rerun(self, inner):
+        for seed in map(str, range(8)):
+            self.env["PYTHONHASHSEED"] = seed
+            before, bk = self.linked_to_folder(inner)
+            os.chmod(self.p("z"), 0o555)
+            self.addCleanup(lambda: os.path.isdir(self.p("z")) and os.chmod(self.p("z"), 0o755))
+            self.restore(bk, ok=False)
+            os.chmod(self.p("z"), 0o755)
+            # 処理順によらず「lib は戻り、z/f は未処理」の状態にする
+            self.relink("shared")
+            self.assertEqual(self.read("z/f"), "2")
+            self.restore(bk)
+            self.assertEqual(snapshot(self.repo), before, seed)
+
+    def test_rerun_after_link_was_restored(self):
+        """リンクを戻した後で失敗しても、再実行で全件戻る。リンク先の中は変えない。"""
+        self.rerun("m.py")
+
+    def test_rerun_with_link_inside_link_target(self):
+        """戻したリンクの先にさらにリンクがあっても、再実行で全件戻る。shared と real は変えない。"""
+        self.rerun("sub/m.py")
+
+    def test_rerun_after_ignored_link_was_restored_by_hand(self):
+        """控えの対象外のリンクを本物のフォルダに変えても、手で戻せば restore できる。shared は変えない。"""
+        for seed in map(str, range(8)):
+            self.env["PYTHONHASHSEED"] = seed
+            shutil.rmtree(self.repo)
+            self.write("shared/m.js", "shared")
+            self.write(".gitignore", "node_modules\n")
+            self.write("z/f", "1")
+            os.symlink("shared", self.p("node_modules"))
+            self.git("init", "-q")
+            before = snapshot(self.repo)
+            bk = self.start()
+            os.remove(self.p("node_modules"))
+            self.write("node_modules/m.js", "new")
+            self.write("z/f", "2")
+            self.record(bk)
+            self.assertIn("控えていないファイルが消えたまま", self.refused(bk))
+            self.assertEqual(self.read("shared/m.js"), "shared")
+            shutil.rmtree(self.p("node_modules"))
+            os.symlink("shared", self.p("node_modules"))
+            self.restore(bk)
+            self.assertEqual(snapshot(self.repo), before, seed)
+
+    def test_link_to_another_place_aborts(self):
+        _, bk = self.linked_to_folder()
+        self.relink("other")
+        self.assertIn("親フォルダがリンクに置き換わっています", self.refused(bk))
+
+    def test_folder_replaced_by_link_aborts(self):
+        self.write("shared/m.py", "shared")
+        self.write("lib/m.py", "1")
+        bk = self.start()
+        self.write("lib/m.py", "2")
+        self.record(bk)
+        self.relink("shared")
+        self.assertIn("親フォルダがリンクに置き換わっています", self.refused(bk))
+
+
 class RefusalTest(Base):
     def test_bad_paths(self):
         self.write("d/f", "1")
