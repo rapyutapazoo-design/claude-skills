@@ -107,6 +107,24 @@ imozuru/
 
 ---
 
+### refactor-guide
+
+**場所**: `refactor-guide/`
+
+「リファクタリングして」「コードを整理して」をトリガーに起動する、動作を変えないコード整理の進行役スキル（質問・相談・言及やコード以外の整理では起動しない。auto-flow の起動語、「検討」、「計画書を作成して」がある場合はそちらを優先）。診断して番号付き一覧を出し、選ばれた項目を控えを取りながら1つずつ直してテストする。git の書き込みはせず、コミットは git-workflow に渡す。
+
+```
+refactor-guide/
+├── SKILL.md                        # スキル定義・フロー手順
+├── references/checklist.md         # 診断の観点集
+├── references/backup-restore.md    # 控えと復元の手順
+├── scripts/backup.py               # 控え・記録・復元・削除
+├── assets/report_template.md       # 報告の雛形
+└── tests/                          # 文書の検査と backup.py の回帰テスト（unittest）
+```
+
+---
+
 ### git-workflow
 
 **場所**: `git-workflow/`
