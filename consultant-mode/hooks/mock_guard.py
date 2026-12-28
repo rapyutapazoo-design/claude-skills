@@ -1,11 +1,11 @@
 """consultant-mockup エージェント専用の PreToolUse フック。許可したもの以外は exit 2 で拒否する。"""
+import html
 import json
 import os
 import re
 import stat
 import sys
 import unicodedata
-from html.parser import HTMLParser
 
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
        "img-src data:; form-action 'none'; base-uri 'none'")
@@ -14,7 +14,8 @@ HEADER = re.compile(
     r"<!DOCTYPE html>" + WS + r'(?:<html(?: lang="ja")?>' + WS + r")?<head>" + WS
     + r'(?:<meta charset="utf-8">' + WS + r")?"
     + r'<meta http-equiv="Content-Security-Policy" content="' + re.escape(CSP) + r'">')
-BAD_TAGS = ("base", "iframe", "frame", "object", "embed", "applet", "portal", "link")
+BAD_TAGS = ("base", "iframe", "frame", "object", "embed", "applet", "portal", "link",
+            "noscript", "xmp", "noembed", "noframes", "plaintext")
 BAD_TAG_START = re.compile(r"<(?:" + "|".join(BAD_TAGS) + r")(?![a-z0-9-])")
 BAD_STRINGS = ("srcdoc", "<![", "<!-->", "<!--->", "--!>", "rtcpeerconnection")
 BAD_END_TAG = re.compile(r"</(?:\s+(?:script|style)|(?:script|style)(?!>))")
@@ -23,13 +24,28 @@ URL_ATTRS = {"src", "href", "xlink:href", "action", "formaction", "srcset", "pos
 NAMESPACES = re.compile(
     r"http://www\.w3\.org/(?:2000/svg|1999/xlink|1999/xhtml|1998/math/mathml)"
     r"(?![\w./?#:@%&=-])")
-EXTERNAL = re.compile(r"(?<![a-z0-9_-])(?:https?|wss?|ftp|file):|@import")
+# https:evil.test のようなスラッシュ無しも URL になる。{file: "a"} や "https:" だけの文字列は許可する
+EXTERNAL = re.compile(r"(?<![a-z0-9_-])(?:(?:https?|wss?|ftp|file):[\\/]"
+                      r"|(?:https?|wss?|ftp):(?![\s\"'`,;)}\]]|$))|@import")
+# HTML はパーサーの解釈に頼らず、ブラウザと同じに読める厳格な構文だけを許可する
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+RISKY = re.compile(r"<[a-zA-Z/!?]")  # ブラウザがタグやコメントとして読み得る <
+ATTR = (r"[ \t\n]+([A-Za-z_:@][A-Za-z0-9_:.-]*)"
+        r"""(?:[ \t\n]*=[ \t\n]*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))(?![^ \t\n/>]))?""")
+ATTRS = re.compile(ATTR)
+TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:" + ATTR + r")*)[ \t\n]*(/?)>")
+SCRIPT_END = re.compile(r"</script(?=[ \t\n/>])", re.I | re.A)
 RAW_TAGS = ("script", "style", "textarea", "title")
+# svg の中で使える要素。HTML の解釈に切り替わる要素（foreignObject、div など）は含めない
+SVG_TAGS = re.compile(
+    r"svg|g|defs|symbol|use|path|rect|circle|ellipse|line|polyline|polygon|text|tspan|textpath"
+    r"|marker|lineargradient|radialgradient|stop|clippath|mask|pattern|filter|fe[a-z]+|title|desc"
+    r"|metadata|style|script|a|image|switch|view|set|animate|animatetransform|animatemotion|mpath")
 
 SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", ".git",
                ".password-store", "keychains", "secrets", ".secrets", "credentials"}
 SECRET_FILES = {".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", ".htpasswd",
-                "settings.local.json", ".claude.json"}
+                "settings.local.json", ".claude.json", ".envrc"}
 SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
                    ".tfstate", ".tfvars")
@@ -71,7 +87,8 @@ def secret_name(path):
     stem, ext = os.path.splitext(name)
     env = name == ".env" or (name.startswith(".env.")
                              and not name.endswith((".example", ".sample", ".template")))
-    return bool(SECRET_DIRS.intersection(parts) or env or name in SECRET_FILES
+    gh = (".config", "gh") in zip(parts, parts[1:])
+    return bool(SECRET_DIRS.intersection(parts) or gh or env or name in SECRET_FILES
                 or name.startswith(SECRET_PREFIXES) or name.endswith(SECRET_SUFFIXES)
                 or (ext in DATA_EXTS and SECRET_WORDS.search(stem)))
 
@@ -113,63 +130,87 @@ def check_external(text):
         raise Deny("script・style・イベント属性に外部 URL や @import は書けません")
 
 
-class Checker(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=False)
-        self.raw = None
-        self.buffer = []
-        self.foreign = 0
+def check_tag(tag, attrs):
+    if tag in BAD_TAGS or tag == "math":
+        raise Deny("<%s> は使えません" % tag)
+    for found in ATTRS.finditer(attrs):
+        name = found.group(1).lower()
+        source = found.group(2) or found.group(3) or found.group(4) or ""
+        if RISKY.search(source):
+            raise Deny("属性値の中のタグは書けません。< は &lt; と書いてください")
+        value = html.unescape(source).strip(" \t\n\r\f")
+        if name in URL_ATTRS and value and not value.startswith("#"):
+            image = (tag in ("img", "source", "input", "image")
+                     and name in ("src", "href", "xlink:href")
+                     and value.lower().startswith("data:image/"))
+            if not image:
+                raise Deny("%s は #… か画像の data:image/ だけです" % name)
+        if name == "attributename" and value.strip().lower().split(":")[-1].strip() == "href":
+            raise Deny("アニメーションで href は変更できません")
+        if name.startswith("on") or name in ("style", "to", "from", "values", "by"):
+            check_external(value)
 
-    def handle_starttag(self, tag, attrs):
-        if tag in BAD_TAGS:
-            raise Deny("<%s> は使えません" % tag)
-        for name, value in attrs:
-            value = (value or "").strip()
-            if name in URL_ATTRS and value and not value.startswith("#"):
-                image = (tag in ("img", "source", "input", "image")
-                         and name in ("src", "href", "xlink:href")
-                         and value.lower().startswith("data:image/"))
-                if not image:
-                    raise Deny("%s は #… か画像の data:image/ だけです" % name)
-            if name.startswith("on") or name == "style":
-                check_external(value)
-        if tag in ("svg", "math"):
-            self.foreign += 1
-        if tag in RAW_TAGS and self.raw is None:
-            self.raw, self.buffer = tag, []
 
-    def handle_startendtag(self, tag, attrs):
-        if tag in RAW_TAGS:
-            raise Deny("<%s/> の省略形は使えません" % tag)
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
+def check_raw(text, pos, tag, in_svg):
+    """script などの中身を検査し、終了タグの直後の位置を返す。"""
+    # HTML の script だけは中身にタグを書ける。ほかは最初に現れるタグが自分の終了タグであること
+    pattern = SCRIPT_END if tag == "script" and not in_svg else RISKY
+    found = pattern.search(text, pos)
+    closing = "</%s>" % tag
+    if not found or text[found.start():found.start() + len(closing)].lower() != closing:
+        raise Deny("<%s> が閉じていないか、中にタグがあります" % tag)
+    content = text[pos:found.start()]
+    if tag in ("script", "style"):
+        check_external(content)
+        check_external(html.unescape(content))  # svg の中では文字参照が解釈される
+        if tag == "script" and "<!--" in content:
+            raise Deny("script の中に <!-- は書けません")
+    return found.start() + len(closing)
 
-    def handle_endtag(self, tag):
-        if tag in ("svg", "math") and self.foreign:
-            self.foreign -= 1
-        if tag != self.raw:
-            return
-        text = "".join(self.buffer)
-        if tag in ("script", "style"):
-            check_external(text)
-            if tag == "script" and "<!--" in text:
-                raise Deny("script の中に <!-- は書けません")
-            if self.foreign and re.search(r"<[a-zA-Z!]", text):
-                raise Deny("SVG・MathML 内の script・style にタグは書けません")
-        self.raw = None
 
-    def handle_data(self, data):
-        if self.raw:
-            self.buffer.append(data)
-        if (self.raw is None or self.foreign) and self.raw not in ("script", "style"):
-            if re.search(r"<[a-zA-Z]", data):
-                raise Deny("壊れたタグがあります。文字の < は &lt; と書いてください")
+def check_markup(text, pos):
+    stack = []  # 開いている svg とその中の要素
+    while True:
+        found = RISKY.search(text, pos)
+        if not found:
+            break
+        start = found.start()
+        if text.startswith("<!--", start):
+            end = text.find("-->", start + 4)
+            if end < 0 or RISKY.search(text, start + 4, end):
+                raise Deny("コメントが閉じていないか、中にタグがあります")
+            pos = end + 3
+            continue
+        match = TAG.match(text, start)
+        if not match:
+            raise Deny("壊れたタグがあります。属性は半角空白で区切り、文字の < は &lt; と書いてください")
+        closing, tag, attrs = match.group(1, 2, 3)
+        empty = match.group(TAG.groups)  # 末尾の /
+        tag, pos = tag.lower(), match.end()
+        if closing:
+            bad = stack.pop() != tag if stack else tag in ("svg", "math")
+            if attrs or empty or bad:
+                raise Deny("終了タグが不正か、svg の中で対応が取れていません")
+            continue
+        check_tag(tag, attrs)
+        if stack and not SVG_TAGS.fullmatch(tag):
+            raise Deny("svg の中で <%s> は使えません" % tag)
+        in_svg = bool(stack) or tag == "svg"
+        if tag in RAW_TAGS or (tag == "desc" and in_svg):
+            if empty:
+                raise Deny("<%s/> の省略形は使えません" % tag)
+            pos = check_raw(text, pos, tag, in_svg)
+        elif in_svg and not empty:
+            stack.append(tag)
+    if stack:
+        raise Deny("svg が閉じていません")
 
 
 def check_html(text):
-    if "\r" in text or "\x00" in text:
-        raise Deny("CR と NUL は使えません。改行は LF にしてください")
-    if not HEADER.match(text):
+    if CONTROL.search(text):
+        raise Deny("CR・NUL などの制御文字は使えません。改行は LF にしてください")
+    header = HEADER.match(text)
+    if not header:
         raise Deny("先頭は指定の固定形（DOCTYPE・head・CSP の meta）にしてください")
     lower = text.lower()
     if lower.count("http-equiv") > 1 or BAD_TAG_START.search(lower) or BAD_END_TAG.search(lower):
@@ -177,11 +218,7 @@ def check_html(text):
     for word in BAD_STRINGS:
         if word in lower:
             raise Deny("%s は使えません" % word)
-    parser = Checker()
-    parser.feed(text)
-    parser.close()
-    if parser.raw in ("script", "style"):
-        raise Deny("script・style が閉じていません")
+    check_markup(text, header.end())
 
 
 def edited_texts(path, data):

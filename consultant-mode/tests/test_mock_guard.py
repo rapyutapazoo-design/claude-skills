@@ -98,11 +98,31 @@ class AllowTest(Base):
                 '"http://www.w3.org/2000/svg", "g"); el.innerHTML = "<b>x</b>"; }</script>')
         self.allowed(self.write(self.root / "a.html", page(body, "<style>p{color:red}</style>\n")))
 
+    def test_normal_mock_syntax(self):
+        body = (
+            '<svg viewBox="0 0 8 8"><title>図</title><desc>説明</desc><defs><linearGradient id="g">'
+            '<stop offset="0"/></linearGradient></defs><g><rect fill="url(#g)"/>'
+            '<text x="1">日本語 &amp; &#x3042;</text></g><a href="#a"><path d="M0 0" /></a>'
+            '<set attributeName="fill" to="red"/></svg>\n'
+            '<!-- 一覧の画面 -- 1 < 2 -->\n'
+            '<img alt="1 < 2 &lt;b&gt;" src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/'
+            '2000/svg%27%3E%3C/svg%3E">\n'
+            '<textarea rows=3 disabled>a < b</textarea>\n'
+            '<script>for (let i = 0; i<3 && i >= 0; i++) { el.innerHTML = `<li title="x">${i}</li>`; }'
+            '</script>')
+        self.allowed(self.write(self.root / "a.html", page(body)))
+
+    def test_scheme_like_keys(self):
+        body = ('<script>const d={file: "a.pdf", size:3, http: 1, https:"ok", ws : 2, ftp:\'x\'};'
+                'if (location.protocol === "https:" || p == `file:`) {}</script>')
+        self.allowed(self.write(self.root / "a.html", page(body)))
+
     def test_minimal_header(self):
         self.allowed(self.write(self.root / "a.html", "<!DOCTYPE html><head>" + META + "</head>"))
 
     def test_read_and_handback(self):
-        for name in ("src/PasswordReset.tsx", "design-tokens.json", ".env.example", "a.md"):
+        for name in ("src/PasswordReset.tsx", "design-tokens.json", ".env.example", "a.md",
+                     ".config/git-gh/a.yml", "gh/a.yml"):
             self.allowed(self.read(self.make(self.project / name, "x")))
         self.allowed(self.read(self.make(self.root / "a.html")))
         self.allowed(self.call("SubagentHandback", {"message": "ok"}))
@@ -192,6 +212,53 @@ class DenyHtmlTest(Base):
             with self.subTest(body=body):
                 self.denied(self.write(self.root / "a.html", page(body)))
 
+    def test_parser_differences(self):
+        link = '<a href="https://evil.test">x</a>'
+        script = '<script>location="https://evil.test"</script>'
+        bodies = [
+            "<noscript><p title='</noscript>" + link + "'></p></noscript>",
+            "<noscript><p title='</noscript>" + script + "'></p></noscript>",
+            "<svg></math><title>" + link + "</title></svg>",
+            '<svg></math><style><a href="&#104;ttps://evil.test">x</a></style></svg>',
+            "<textarea><!--</textarea>" + link + "<!-- -->",
+            "<title><!--</title>" + link + "<!-- -->",
+            "<textarea><p title='</textarea>" + link + "'></p></textarea>",
+            "<xmp><p title='</xmp>" + link + "'></p></xmp>",
+            "<!-- -- ><script> -->" + link + "<!-- </script> -->",
+            "<p title=\u00a0\"x href=https://evil.test y\">p</p>",
+            "<p\u00a0title='x'>p</p>", "<p\x0ctitle='x'>p</p>", "<p title='x'id='y'>p</p>",
+            "<p / title='x'>p</p>", "<p", "</ p>", "</p x>", "<?x>", "<!x>", "<!-- a",
+            "<noembed></noembed>", "<noframes></noframes>", "<plaintext>", "<math></math>",
+            "<!-- <b>x</b> -->", '<p title="</p>">p</p>', "<p data-x='<!--'>p</p>",
+            "<svg></svg></svg>", "<svg><g></svg>", "<svg>", "<svg><p></p></svg>",
+            "<svg><foreignObject></foreignObject></svg>",
+            "<svg><foreignObject><div/></foreignObject></svg>",
+            "<svg><desc>" + link + "</desc></svg>",
+            "<svg><script>a = '<b>'</script></svg>",
+            '<svg><script>location="&#104;ttps://evil.test"</script></svg>',
+        ]
+        for body in bodies:
+            with self.subTest(body=body):
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_animated_href(self):
+        for name in ("href", "xlink:href", " HREF ", "&#9;xlink:&#104;ref", "x:href"):
+            for tag in ("set", "animate"):
+                with self.subTest(tag=tag, name=name):
+                    body = '<svg><a><%s attributeName="%s" to="#a"/></a></svg>' % (tag, name)
+                    self.denied(self.write(self.root / "a.html", page(body)))
+        for attr in ("to", "from", "values", "by"):
+            with self.subTest(attr=attr):
+                body = '<svg><set attributeName="fill" %s="url(https://x.test)"/></svg>' % attr
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_external_forms(self):
+        for code in ('"https:evil.test"', '"HTTP:/evil.test"', '"https:\\\\evil.test"',
+                     "`https:${host}`", '"wss:evil.test"', '"ftp:%65vil"', '"file:///etc"'):
+            with self.subTest(code=code):
+                body = "<script>location=%s</script>" % code
+                self.denied(self.write(self.root / "a.html", page(body)))
+
     def test_edit_input(self):
         target = self.make(self.root / "a.html", page("<p>qqq</p><p>qqq</p>"))
         self.denied(self.edit(target, "qqq", "two"))
@@ -246,7 +313,7 @@ class DenyReadTest(Base):
                  ".claude.json", "id_rsa", "id_ed25519.pub", "a.pem", "server.key",
                  "x.tfstate", "prod.tfvars", "client_secret.json", "credentials.yml",
                  "passwords.txt", "service-account.json", "token", "tokens.json",
-                 "access_token.txt", "apitoken"]
+                 "access_token.txt", "apitoken", ".envrc", ".config/gh/hosts.yml"]
         for name in names:
             with self.subTest(name=name):
                 base = self.tmp / "s" / str(names.index(name))
