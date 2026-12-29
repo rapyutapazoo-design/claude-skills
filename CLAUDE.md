@@ -64,14 +64,18 @@ safe-push/
 
 **場所**: `consultant-mode/`
 
-「検討」「検討してください」をトリガーに起動するコンサルタントモードスキル。コードや環境に一切触れず、アイデア・設計案をテキストのみで提示する。「実装してください」などのフレーズを検知するまでモードが継続する。案が採用されたら `~/.claude/handoff/` に採用案を保存し、別セッションの auto-flow が引き継げるようにする（モード中に許される唯一の書き込み）。
+「検討」「検討してください」をトリガーに起動するコンサルタントモードスキル。プロジェクトのコードや環境に触れず、アイデア・設計案をテキストで提示する。「実装してください」などのフレーズを検知するまでモードが継続する。案が採用されたら `~/.claude/handoff/` に採用案を保存し、別セッションの auto-flow が引き継げるようにする。モード中の書き込みの例外はこの保存と、専用エージェント `consultant-mockup` を有効化した場合の `~/.claude/mockups/` へのモック作成だけ。
 
 ```
 consultant-mode/
 ├── SKILL.md                              # スキル定義・フロー手順
 ├── references/release_triggers.md       # モード解除トリガーのフレーズリスト
 ├── references/adoption_triggers.md      # 採用案を保存するトリガーのフレーズリスト
-└── references/handoff_format.md         # 引き継ぎファイルの共通形式（auto-flow・plan-creator も参照）
+├── references/handoff_format.md         # 引き継ぎファイルの共通形式（auto-flow・plan-creator も参照）
+├── references/mockup_rules.md           # モックアップ確認の手順とルール
+├── agents/consultant-mockup.md          # モック専用エージェント定義（有効化時にコピー）
+├── hooks/mock_guard.py                  # 保存先と HTML を検査する PreToolUse フック
+└── tests/                               # フックと文書の検査（unittest）
 ```
 
 ---
