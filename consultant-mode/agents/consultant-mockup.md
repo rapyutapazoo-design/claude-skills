@@ -46,6 +46,8 @@ hooks:
 - `noscript`、`xmp`、`noembed`、`noframes`、`plaintext`、`math`、`template`、`frameset` は使わない（`script` の文字列やコメント内に `<template` と書くのも不可）。
 - `svg` の中は SVG の要素だけにし、開始と終了を対応させる。`foreignObject` や HTML の要素は入れない。`svg` 内の `script` にタグを書かない。
 - `set`・`animate` で `href` を変えない。
+- `script` の `type` は省略・空・`text/javascript`・`application/javascript`・`module`・`application/json` だけ。`language` 属性は使わない。
+- 先読み・事前接続・WebRTC 関連の語（`speculationrules`、`prefetch`、`prerender`、`preconnect`、`modulepreload`、`RTCPeerConnection`、`WebTransport`、`attributionsrc`）は、本文やコメントにも書けない。
 
 ## 守ること
 

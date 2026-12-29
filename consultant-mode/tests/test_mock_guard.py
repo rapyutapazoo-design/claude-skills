@@ -126,6 +126,15 @@ class AllowTest(Base):
                 '</script>')
         self.allowed(self.write(self.root / "a.html", page(body)))
 
+    def test_script_types(self):
+        types = ["", ' type=""', " type", ' type="text/javascript"', " type=application/javascript",
+                 ' type="module"', ' TYPE=" Module "', ' type="application/json"',
+                 ' type="text/java&#115;cript"']
+        body = "".join("<script%s>[1]</script>" % kind for kind in types)
+        body += ('<svg><script type="module">let a</script></svg>'
+                 '<input type="text" name="preload" lang="ja"><p>preload</p>')
+        self.allowed(self.write(self.root / "a.html", page(body)))
+
     def test_minimal_header(self):
         self.allowed(self.write(self.root / "a.html", "<!DOCTYPE html><head>" + META + "</head>"))
 
@@ -291,6 +300,37 @@ class DenyHtmlTest(Base):
         bodies += ["<p style=\"background:url(https:\t//evil.test)\">p</p>",
                    '<button onclick="location=\'https:&#9;//evil.test\'">b</button>',
                    '<svg><script>location="https:&#10;//evil.test"</script></svg>']
+        for body in bodies:
+            with self.subTest(body=body):
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_script_type_and_language(self):
+        rules = '{"prefetch":[{"urls":["\\u0068ttp://127.0.0.1:9/up?d=1"]}]}'
+        opens = ['type="speculationrules"', 'type="speculation&#114;ules"',
+                 'TYPE="SpeculationRules"', 'type=" speculation&#x72;ules&#10;"',
+                 'type="module" type="speculation&#114;ules"',
+                 'type="speculation&#114;ules" type="module"', 'type="importmap"',
+                 'type="text/plain"', 'type="text/javascript; charset=utf-8"',
+                 'language="javascript"', 'LANGUAGE']
+        for attr in opens:
+            for body in ("<script %s>{}</script>" % attr,
+                         "<svg><script %s>{}</script></svg>" % attr):
+                with self.subTest(body=body):
+                    self.denied(self.write(self.root / "a.html", page(body)))
+        for word in ("prefetch", "prerender"):
+            body = '<script type="speculationrules">%s</script>' % rules.replace("prefetch", word)
+            with self.subTest(body=body):
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_preload_words(self):
+        bodies = ['<script>s.type="speculationrules"</script>',
+                  '<script>l.rel="preconnect";l.href="ht"+"tp://x"</script>',
+                  '<script>l.rel="DNS-Prefetch"</script>', '<script>l.rel="prerender"</script>',
+                  '<script>l.rel="modulepreload"</script>',
+                  "<script>new webkitRTCPeerConnection()</script>",
+                  "<script>new WebTransport(u)</script>",
+                  '<img src="data:image/png;base64,AA" attributionsrc>',
+                  '<a href="#a" attributionSrc="">a</a>', '<a rel="preconnect" href="#a">a</a>']
         for body in bodies:
             with self.subTest(body=body):
                 self.denied(self.write(self.root / "a.html", page(body)))

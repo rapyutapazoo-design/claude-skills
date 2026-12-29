@@ -18,7 +18,12 @@ HEADER = re.compile(
 BAD_TAGS = ("base", "iframe", "frame", "object", "embed", "applet", "portal", "link",
             "noscript", "xmp", "noembed", "noframes", "plaintext", "template", "frameset")
 BAD_TAG_START = re.compile(r"<(?:" + "|".join(BAD_TAGS) + r")(?![a-z0-9-])")
-BAD_STRINGS = ("srcdoc", "<![", "<!-->", "<!--->", "--!>", "rtcpeerconnection")
+# 先読み・事前接続・WebRTC などは CSP で止まらないため、関連語ごと拒否する
+BAD_STRINGS = ("srcdoc", "<![", "<!-->", "<!--->", "--!>", "rtcpeerconnection", "webtransport",
+               "speculationrules", "prefetch", "prerender", "preconnect", "modulepreload",
+               "attributionsrc")
+# speculationrules など、実行以外の働きをする type を通さないための許可リスト
+SCRIPT_TYPES = ("", "text/javascript", "application/javascript", "module", "application/json")
 BAD_END_TAG = re.compile(r"</(?:\s+(?:script|style)|(?:script|style)(?!>))")
 URL_ATTRS = {"src", "href", "xlink:href", "action", "formaction", "srcset", "poster",
              "data", "background", "ping", "manifest"}
@@ -151,6 +156,11 @@ def check_tag(tag, attrs):
         if RISKY.search(source):
             raise Deny("属性値の中のタグは書けません。< は &lt; と書いてください")
         value = html.unescape(source).strip(" \t\n\r\f")
+        if tag == "script":  # 属性が重複しても全部を検査する
+            if name == "language":
+                raise Deny("script の language 属性は使えません")
+            if name == "type" and value.lower() not in SCRIPT_TYPES:
+                raise Deny("script の type は省略か JavaScript・module・application/json だけです")
         if name in URL_ATTRS and value and not value.startswith("#"):
             image = (tag in ("img", "source", "input", "image")
                      and name in ("src", "href", "xlink:href")
