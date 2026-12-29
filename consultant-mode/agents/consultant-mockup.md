@@ -43,7 +43,7 @@ hooks:
 
 - コメント内と属性値の中にタグ（`<` の直後に英字・`/`・`!`・`?`）を書かない。文字の `<` は `&lt;` にする。`textarea`・`title`・`style` の中も同じ。
 - 属性は半角空白・タブ・改行で区切る。タグは省略や崩れのない形で書く。
-- `noscript`、`xmp`、`noembed`、`noframes`、`plaintext`、`math` は使わない。
+- `noscript`、`xmp`、`noembed`、`noframes`、`plaintext`、`math`、`template`、`frameset` は使わない（`script` の文字列やコメント内に `<template` と書くのも不可）。
 - `svg` の中は SVG の要素だけにし、開始と終了を対応させる。`foreignObject` や HTML の要素は入れない。`svg` 内の `script` にタグを書かない。
 - `set`・`animate` で `href` を変えない。
 

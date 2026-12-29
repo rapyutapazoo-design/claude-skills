@@ -117,6 +117,15 @@ class AllowTest(Base):
                 'if (location.protocol === "https:" || p == `file:`) {}</script>')
         self.allowed(self.write(self.root / "a.html", page(body)))
 
+    def test_allow_after_review2(self):
+        body = ('<table><colgroup><col span="2"><col></colgroup><tr><td>a</td><td>b</td></tr>'
+                '</table>\n<script>const d = {file: "a.pdf", other: {file:null}, p: "https:"};\n'
+                'const e = {\n  file:\n    "a.pdf",\n  https:\n    "ok",\n\thttp:\t1,\n'
+                '\tws:\n\t2};\nconst f = {profile:/a/, xhttps://c\n 1, xhttps:2};\n'
+                'const g = "a\\nb" + "\\nprofile:x" + "http://www.w3.org/2000/svg";'
+                '</script>')
+        self.allowed(self.write(self.root / "a.html", page(body)))
+
     def test_minimal_header(self):
         self.allowed(self.write(self.root / "a.html", "<!DOCTYPE html><head>" + META + "</head>"))
 
@@ -257,6 +266,33 @@ class DenyHtmlTest(Base):
                      "`https:${host}`", '"wss:evil.test"', '"ftp:%65vil"', '"file:///etc"'):
             with self.subTest(code=code):
                 body = "<script>location=%s</script>" % code
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_ignored_script(self):
+        links = ['<a href="ht&#9;tps://evil.test">x</a>', '<a href="javascript:alert(1)">x</a>',
+                 '<a href="../../x.html">x</a>']
+        bodies = ["<template><col><script></template>%s</script>" % link for link in links]
+        bodies += ["<frameset><script></frameset>%s</script>" % links[0], "<frameset></frameset>",
+                   "<template></template>", "<TEMPLATE/>", "<svg><template></template></svg>",
+                   "<!-- <template> -->", '<script>a = "<template>"</script>',
+                   "<script>// <FrameSet\n</script>"]
+        for body in bodies:
+            with self.subTest(body=body):
+                self.denied(self.write(self.root / "a.html", page(body)))
+
+    def test_external_split_and_escaped(self):
+        codes = ['"https:\t//evil.test"', '"https:\n//evil.test"', '`https:\n\t//evil.test`',
+                 '"ht\ttps://evil.test"', '`h\nttp\ns\n:\n/\n/evil.test`', '"fi\tle:///etc"',
+                 '"https\t:evil.test"', '"https:\tevil.test"', '" ht\ttps:evil.test"',
+                 '"\\nhttps:\tevil.test"', '"詳細\\nhttps://example.com"',
+                 '"\\thttps://evil.test"', '"\\rhttps://evil.test"', '"\\nhttps:evil.test"',
+                 '"\\x20https://evil.test"', '"\\u000ahttps://evil.test"']
+        bodies = ["<script>location=%s</script>" % code for code in codes]
+        bodies += ["<p style=\"background:url(https:\t//evil.test)\">p</p>",
+                   '<button onclick="location=\'https:&#9;//evil.test\'">b</button>',
+                   '<svg><script>location="https:&#10;//evil.test"</script></svg>']
+        for body in bodies:
+            with self.subTest(body=body):
                 self.denied(self.write(self.root / "a.html", page(body)))
 
     def test_edit_input(self):

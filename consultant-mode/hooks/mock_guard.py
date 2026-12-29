@@ -14,8 +14,9 @@ HEADER = re.compile(
     r"<!DOCTYPE html>" + WS + r'(?:<html(?: lang="ja")?>' + WS + r")?<head>" + WS
     + r'(?:<meta charset="utf-8">' + WS + r")?"
     + r'<meta http-equiv="Content-Security-Policy" content="' + re.escape(CSP) + r'">')
+# template・frameset の中ではブラウザが <script> を無視することがあり、中身の解釈がずれる
 BAD_TAGS = ("base", "iframe", "frame", "object", "embed", "applet", "portal", "link",
-            "noscript", "xmp", "noembed", "noframes", "plaintext")
+            "noscript", "xmp", "noembed", "noframes", "plaintext", "template", "frameset")
 BAD_TAG_START = re.compile(r"<(?:" + "|".join(BAD_TAGS) + r")(?![a-z0-9-])")
 BAD_STRINGS = ("srcdoc", "<![", "<!-->", "<!--->", "--!>", "rtcpeerconnection")
 BAD_END_TAG = re.compile(r"</(?:\s+(?:script|style)|(?:script|style)(?!>))")
@@ -25,8 +26,19 @@ NAMESPACES = re.compile(
     r"http://www\.w3\.org/(?:2000/svg|1999/xlink|1999/xhtml|1998/math/mathml)"
     r"(?![\w./?#:@%&=-])")
 # https:evil.test のようなスラッシュ無しも URL になる。{file: "a"} や "https:" だけの文字列は許可する
-EXTERNAL = re.compile(r"(?<![a-z0-9_-])(?:(?:https?|wss?|ftp|file):[\\/]"
-                      r"|(?:https?|wss?|ftp):(?![\s\"'`,;)}\]]|$))|@import")
+# URL の解析ではタブ・改行が取り除かれるので、スキーム名やコロンの前後に挟まっていても拾う
+GAP = r"[\t\n]*"
+WEB = "|".join(GAP.join(name) for name in ("https", "http", "wss", "ws", "ftp"))
+# 語の途中（profile: など）は除く。ただし JS の "\n" などのエスケープ直後は対象
+LEAD = (r"(?:(?<![a-z0-9_-])|(?<=\\[ntrfvb])"
+        r"|(?<=\\x[0-9a-f]{2})|(?<=\\u[0-9a-f]{4}))")
+NOT_URL = r"""(?![\s"'`,;)}\]]|$)"""
+EXTERNAL = re.compile(
+    LEAD + "(?:" + WEB + "|" + GAP.join("file") + ")" + GAP + ":" + GAP + r"[\\/]"
+    + "|" + LEAD + r"(?:https?|wss?|ftp):" + NOT_URL
+    # スラッシュ無しでタブ・改行を挟む形は、普通のオブジェクトと区別するため文字列の先頭だけ
+    + "|" + r"""(?:["'`(]|\\[ntr])[ \t\n]*(?:""" + WEB + ")" + GAP + ":" + GAP + NOT_URL
+    + "|@import")
 # HTML はパーサーの解釈に頼らず、ブラウザと同じに読める厳格な構文だけを許可する
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 RISKY = re.compile(r"<[a-zA-Z/!?]")  # ブラウザがタグやコメントとして読み得る <
